@@ -30,6 +30,7 @@
 
       <!-- Subtle floating utility dock (bottom-right, auto-fades out of way) -->
       <div id="util-dock" role="toolbar" aria-label="Удирдлага">
+        <button id="btn-live" class="u-btn u-live" type="button" title="Шууд хамтын удирдлага (L)"><span class="live-dot"></span><span id="live-btn-txt">LIVE</span></button>
         <button id="btn-notes" class="u-btn" type="button" title="Speaker Notes (N)">N</button>
         <button id="btn-fs" class="u-btn" type="button" title="Бүтэн дэлгэц (F)">⛶</button>
         <button id="btn-prev" class="u-btn" type="button" title="Өмнөх (←)">←</button>
@@ -37,6 +38,13 @@
       </div>
     </div>
   </div>
+
+  <!-- Mobile Phone Remote & Teleprompter Mode (?remote=1) -->
+  <section id="remote-shell" class="hidden" aria-label="Багийн утасны удирдлага"></section>
+
+  <!-- Subtle Sync Status Toast & Projector Audio Unlock Prompt -->
+  <div id="sync-toast" class="hidden" role="status" aria-live="polite"></div>
+  <button id="audio-unlock" class="hidden" type="button">🔊 Дуутай бичлэг автоматаар тоглуулахад бэлтгэх (1 товшино уу)</button>
 
   <!-- Speaker Notes Drawer (N key) -->
   <aside id="notes-drawer" class="hidden" aria-label="Илтгэгчийн тэмдэглэл">
@@ -47,7 +55,7 @@
     <div id="notes-body"></div>
   </aside>
 
-  <!-- Interactive Overlay Modal (X-Ray / 12-Org Registry / GroupSplit / Confusion Matrix / QR) -->
+  <!-- Interactive Overlay Modal (X-Ray / 12-Org Registry / GroupSplit / Confusion Matrix / QR / Live Sync) -->
   <div id="deck-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-box">
       <div class="modal-head">
@@ -63,6 +71,8 @@
 
   <script src="model-bundle.js"></script>
   <script src="engine.js"></script>
+  <script src="qr.js"></script>
+  <script src="sync.js"></script>
   <script src="deck.js"></script>
 </body>
 </html>
