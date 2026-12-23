@@ -24,6 +24,7 @@
     xrayResult: null,
     xrayRunId: 0,
     videoState: null, // { slide, playing, time, at }
+    timer: { durationSec: 600, running: false, startedAt: 0, elapsedSec: 0, slideChangedAt: Date.now() },
     remoteMode: false,
     qrTab: 'remote',
     lastController: '',
@@ -46,6 +47,9 @@
     'Туршилтаас бүрэн нэвтрүүлэлт рүү',
     'Хөтөлбөрөөс сурсан гол зарчим',
   ];
+
+  // Per-slide pacing target in seconds (only shown to presenters!)
+  const SLIDE_TARGETS = [30, 70, 30, 60, 60, 60, 70, 60, 40, 40];
 
   let applyingRemote = false;
   let toastTimer = null;
@@ -847,8 +851,127 @@
       xrayText: STATE.xrayText,
       xrayRunId: STATE.xrayRunId,
       video: STATE.videoState,
+      timer: STATE.timer,
     };
   }
+
+  /* ---------- Private Presenter-Only Synced Countdown & Pacing Timer ---------- */
+  function fmtSec(sec, signed = false) {
+    const neg = sec < 0;
+    const abs = Math.floor(Math.abs(sec));
+    const m = Math.floor(abs / 60);
+    const s = abs % 60;
+    const str = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    if (neg) return `+${str}`;
+    return signed ? str : str;
+  }
+
+  function getTimerMetrics() {
+    const t = STATE.timer;
+    const now = Date.now();
+    const runDelta = t.running && t.startedAt ? Math.max(0, (now - t.startedAt) / 1000) : 0;
+    const elapsedTotalSec = (t.elapsedSec || 0) + runDelta;
+    const remainingSec = (t.durationSec || 600) - elapsedTotalSec;
+    const slideElapsedSec = t.running && t.slideChangedAt ? Math.max(0, (now - t.slideChangedAt) / 1000) : 0;
+    const slideTargetSec = SLIDE_TARGETS[STATE.idx] || 60;
+    const level = remainingSec <= 60 ? 'danger' : remainingSec <= 120 ? 'warn' : 'ok';
+    return { remainingSec, elapsedTotalSec, slideElapsedSec, slideTargetSec, level };
+  }
+
+  function timerToggle() {
+    if (!canControl(false)) return;
+    const t = STATE.timer;
+    const now = Date.now();
+    if (t.running) {
+      const delta = t.startedAt ? Math.max(0, (now - t.startedAt) / 1000) : 0;
+      t.elapsedSec = Math.round(((t.elapsedSec || 0) + delta) * 10) / 10;
+      t.running = false;
+      t.startedAt = 0;
+    } else {
+      t.running = true;
+      t.startedAt = now;
+      if (!t.slideChangedAt || t.elapsedSec === 0) t.slideChangedAt = now;
+    }
+    broadcastSync();
+    refreshTimerDom();
+    if (STATE.remoteMode) renderRemote();
+  }
+
+  function timerReset() {
+    if (!canControl(false)) return;
+    STATE.timer = {
+      durationSec: STATE.timer.durationSec || 600,
+      running: false,
+      startedAt: 0,
+      elapsedSec: 0,
+      slideChangedAt: Date.now(),
+    };
+    broadcastSync();
+    refreshTimerDom();
+    if (STATE.remoteMode) renderRemote();
+  }
+
+  function timerSetMinutes(mins) {
+    if (!canControl(false)) return;
+    const sec = Math.max(60, Math.min(3600, Math.round(mins * 60)));
+    STATE.timer.durationSec = sec;
+    if (!STATE.timer.running) STATE.timer.elapsedSec = 0;
+    broadcastSync();
+    refreshTimerDom();
+    if (STATE.remoteMode) renderRemote();
+  }
+
+  function refreshTimerDom() {
+    const isPresenter = !SYNC || !SYNC.active || SYNC.role === 'host';
+    const m = getTimerMetrics();
+    const isOver = m.remainingSec < 0;
+
+    // 1. Phone Remote Timer Card (update in place without disturbing form inputs!)
+    const rmCard = document.getElementById('rm-timer-card');
+    if (rmCard && isPresenter) {
+      rmCard.classList.remove('warn', 'danger');
+      if (m.level === 'warn') rmCard.classList.add('warn');
+      else if (m.level === 'danger') rmCard.classList.add('danger');
+
+      const dig = document.getElementById('rm-timer-digits');
+      if (dig) dig.textContent = fmtSec(m.remainingSec);
+
+      const sub = document.getElementById('rm-timer-sub');
+      if (sub) {
+        sub.textContent = isOver
+          ? '⚠ ХУГАЦАА ХЭТЭРСЭН · ХУРДАН ДҮГНЭНЭ ҮҮ'
+          : STATE.timer.running
+          ? '🔒 Зөвхөн багт харагдана · Гүйж байна'
+          : '🔒 Зөвхөн багт харагдана · Бэлэн';
+      }
+
+      const sp = document.getElementById('rm-slide-pace');
+      if (sp) {
+        const overSlide = m.slideElapsedSec > m.slideTargetSec;
+        sp.innerHTML = `<span>Энэ слайд: <strong class="${overSlide ? 'over' : ''}">${fmtSec(m.slideElapsedSec)}</strong> / зорилт ${fmtSec(m.slideTargetSec)}</span><span>Нийт: ${Math.round((STATE.timer.durationSec || 600) / 60)} мин</span>`;
+      }
+    }
+
+    // 2. Private Speaker Notes Drawer Timer Bar (ONLY when Presenter — NEVER shown to Read-Only Viewers!)
+    const ntBar = document.getElementById('notes-timer-bar');
+    if (ntBar) {
+      if (!isPresenter) {
+        ntBar.classList.add('hidden');
+      } else {
+        ntBar.classList.remove('hidden', 'warn', 'danger');
+        if (m.level === 'warn') ntBar.classList.add('warn');
+        else if (m.level === 'danger') ntBar.classList.add('danger');
+        const ntTxt = document.getElementById('notes-timer-txt');
+        if (ntTxt) {
+          ntTxt.textContent = `⏱ ${fmtSec(m.remainingSec)} ${isOver ? '(ХЭТЭРСЭН)' : ''} · Слайд: ${fmtSec(m.slideElapsedSec)}/${fmtSec(m.slideTargetSec)}`;
+        }
+        const ntBtn = document.getElementById('notes-timer-toggle');
+        if (ntBtn) ntBtn.textContent = STATE.timer.running ? '⏸ Зогсоох' : '▶ Эхлүүлэх';
+      }
+    }
+  }
+
+  setInterval(refreshTimerDom, 500);
 
   function broadcastSync() {
     if (applyingRemote || !SYNC || !SYNC.active || SYNC.role !== 'host') return;
@@ -914,6 +1037,7 @@
 
   function setRemoteMode(enabled) {
     STATE.remoteMode = Boolean(enabled);
+    document.documentElement.classList.toggle('remote-mode', STATE.remoteMode);
     document.body.classList.toggle('remote-mode', STATE.remoteMode);
     if (remoteShell) remoteShell.classList.toggle('hidden', !STATE.remoteMode);
     if (STATE.remoteMode) {
@@ -1353,6 +1477,7 @@
     if (next === STATE.idx) return;
     STATE.idx = next;
     STATE.videoState = null;
+    if (STATE.timer.running) STATE.timer.slideChangedAt = Date.now();
     if (STATE.activeModal && STATE.activeModal !== 'live') {
       STATE.activeModal = null;
       modal.classList.add('hidden');
@@ -1389,6 +1514,9 @@
       if (typeof msg.demoRunId === 'number') STATE.demoRunId = msg.demoRunId;
       if (typeof msg.xrayText === 'string') STATE.xrayText = msg.xrayText;
       if (typeof msg.xrayRunId === 'number') STATE.xrayRunId = msg.xrayRunId;
+      if (msg.timer && typeof msg.timer === 'object') {
+        STATE.timer = Object.assign({}, STATE.timer, msg.timer);
+      }
       STATE.videoState = msg.video || null;
 
       const needsSlideRender =
@@ -1423,6 +1551,7 @@
       if (STATE.idx !== prevIdx && msg.by) {
         showToast(`🎤 ${msg.by} → ${SLIDES[STATE.idx].nav}`, 2000);
       }
+      refreshTimerDom();
       if (STATE.remoteMode) renderRemote();
     } finally {
       applyingRemote = false;
@@ -1540,6 +1669,10 @@
       `;
     }
 
+    const tm = getTimerMetrics();
+    const curMins = Math.round((STATE.timer.durationSec || 600) / 60);
+    const overSlide = tm.slideElapsedSec > tm.slideTargetSec;
+
     remoteShell.innerHTML = `
       <div class="rm-top">
         <div class="rm-status">
@@ -1549,6 +1682,26 @@
         <div class="rm-top-btns">
           <button class="rm-mini-btn" type="button" data-rm-openlive>📡 Холболт</button>
           <button class="rm-mini-btn" type="button" data-rm-viewslide>📺 Слайд</button>
+        </div>
+      </div>
+
+      <div id="rm-timer-card" class="rm-timer ${tm.level === 'warn' ? 'warn' : tm.level === 'danger' ? 'danger' : ''}">
+        <div class="rm-timer-top">
+          <div>
+            <div id="rm-timer-digits" class="rm-timer-digits">${fmtSec(tm.remainingSec)}</div>
+            <div id="rm-timer-sub" class="rm-timer-sub">${tm.remainingSec < 0 ? '⚠ ХУГАЦАА ХЭТЭРСЭН · ХУРДАН ДҮГНЭНЭ ҮҮ' : STATE.timer.running ? '🔒 Зөвхөн багт харагдана · Гүйж байна' : '🔒 Зөвхөн багт харагдана · Бэлэн'}</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0">
+            <button class="rm-act-btn ${STATE.timer.running ? 'acc' : 'on'}" style="min-height:38px; padding:0 12px; white-space:nowrap" type="button" data-rm-timer="toggle">${STATE.timer.running ? '⏸ Зогсоох' : '▶ Эхлүүлэх'}</button>
+            <button class="rm-act-btn" style="min-height:38px; padding:0 10px; white-space:nowrap" type="button" data-rm-timer="reset" title="Цаг тэглэх">↺</button>
+          </div>
+        </div>
+        <div class="rm-timer-presets">
+          ${[5, 7, 10, 12, 15].map((min) => `<button class="rm-preset-btn ${curMins === min ? 'active' : ''}" type="button" data-rm-mins="${min}">${min} мин</button>`).join('')}
+        </div>
+        <div id="rm-slide-pace" class="rm-timer-pace">
+          <span>Энэ слайд: <strong class="${overSlide ? 'over' : ''}">${fmtSec(tm.slideElapsedSec)}</strong> / зорилт ${fmtSec(tm.slideTargetSec)}</span>
+          <span>Нийт: ${curMins} мин</span>
         </div>
       </div>
 
@@ -1669,6 +1822,14 @@
     remoteShell.addEventListener('click', (e) => {
       if (e.target.closest('[data-rm-openlive]')) return openLiveModal();
       if (e.target.closest('[data-rm-viewslide]')) return setRemoteMode(false);
+
+      const tmAct = e.target.closest('[data-rm-timer]');
+      if (tmAct) {
+        if (tmAct.dataset.rmTimer === 'toggle') return timerToggle();
+        if (tmAct.dataset.rmTimer === 'reset') return timerReset();
+      }
+      const tmMin = e.target.closest('[data-rm-mins]');
+      if (tmMin) return timerSetMinutes(Number(tmMin.dataset.rmMins));
 
       const step = e.target.closest('[data-rm-step]');
       if (step) return go(STATE.idx + Number(step.dataset.rmStep));
@@ -1889,6 +2050,17 @@
   function toggleNotes() {
     STATE.notesOpen = !STATE.notesOpen;
     notesDrawer.classList.toggle('hidden', !STATE.notesOpen);
+    if (STATE.notesOpen) refreshTimerDom();
+  }
+  // Inject private presenter-only timer bar inside Speaker Notes drawer (hidden for Viewers!)
+  if (notesDrawer && notesBody && !document.getElementById('notes-timer-bar')) {
+    const bar = document.createElement('div');
+    bar.id = 'notes-timer-bar';
+    bar.className = 'notes-timer-bar hidden';
+    bar.innerHTML = `<span id="notes-timer-txt">⏱ 10:00</span><div style="display:flex; gap:6px"><button id="notes-timer-toggle" class="notes-timer-btn" type="button">▶ Эхлүүлэх</button><button id="notes-timer-reset" class="notes-timer-btn" type="button">↺</button></div>`;
+    notesDrawer.insertBefore(bar, notesBody);
+    bar.querySelector('#notes-timer-toggle').addEventListener('click', timerToggle);
+    bar.querySelector('#notes-timer-reset').addEventListener('click', timerReset);
   }
   document.getElementById('btn-notes').addEventListener('click', toggleNotes);
   document.getElementById('notes-close').addEventListener('click', toggleNotes);

@@ -1,14 +1,22 @@
 /* ============================================================================
  * SafeSMS-MN Real-Time Multi-Presenter Live Sync Engine (Zero-Dependency)
- * Pure JS MQTT 3.1.1 over WSS (emqx + hivemq failover) + BroadcastChannel
- * Supports: 5 Co-Presenters (Phone/Laptop) + Unlimited Read-Only Viewers
+ * Primary: Private Supabase Realtime Broadcast + Presence (Port 443 WSS!)
+ * Fallback: EMQX WSS -> HiveMQ WSS + same-device BroadcastChannel
+ * Supports: 5 Co-Presenters (Phone/Laptop + Private Timer) + Unlimited Viewers
  * ============================================================================ */
 (() => {
   'use strict';
 
-  const BROKERS = [
-    { id: 'emqx', name: 'EMQX WSS', url: 'wss://broker.emqx.io:8084/mqtt' },
-    { id: 'hivemq', name: 'HiveMQ WSS', url: 'wss://broker.hivemq.com:8884/mqtt' },
+  // Private Supabase Realtime endpoint (Port 443 WSS · Singapore ap-southeast-1 · Public publishable key)
+  const SUPABASE_CFG = {
+    url: 'https://mrrjfliwxiutqhgtgcrw.supabase.co',
+    publishableKey: 'sb_publishable_gT08B9mnHEEPaQ_b88CY-g_u2Cf1b-H',
+  };
+
+  const TRANSPORTS = [
+    { id: 'supabase', kind: 'supabase', name: 'Supabase Realtime (443)' },
+    { id: 'emqx', kind: 'mqtt', name: 'EMQX WSS (нөөц)', url: 'wss://broker.emqx.io:8084/mqtt' },
+    { id: 'hivemq', kind: 'mqtt', name: 'HiveMQ WSS (нөөц)', url: 'wss://broker.hivemq.com:8884/mqtt' },
   ];
 
   const enc = new TextEncoder();
@@ -66,11 +74,7 @@
   }
 
   function cleanRoom(raw) {
-    return String(raw || '')
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9_-]/g, '')
-      .slice(0, 24);
+    return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
   }
 
   function cleanPin(raw) {
@@ -82,11 +86,157 @@
   }
 
   function randomRoomCode() {
-    const n = Math.floor(1000 + Math.random() * 9000);
-    return `SMS-${n}`;
+    return `SMS-${Math.floor(1000 + Math.random() * 9000)}`;
   }
 
-  /* ---------- Pure-JS MQTT 3.1.1 over WebSocket Client ---------- */
+  /* ---------- Transport 1: Pure-JS Supabase Realtime (Phoenix Channels WSS Port 443) ---------- */
+  class MiniSupabaseRealtime {
+    constructor(cfg, opts) {
+      this.cfg = cfg;
+      this.channelTopic = `realtime:${opts.channelName}`;
+      this.clientId = opts.clientId;
+      this.onConnect = opts.onConnect || (() => {});
+      this.onEvent = opts.onEvent || (() => {});
+      this.onPresenceSync = opts.onPresenceSync || (() => {});
+      this.onClose = opts.onClose || (() => {});
+      this.ws = null;
+      this.connected = false;
+      this.closed = false;
+      this.ref = 1;
+      this.joinRef = null;
+      this.hbTimer = null;
+      this.connectTimer = null;
+      this.presenceState = {};
+    }
+
+    open(timeoutMs = 6500) {
+      const key = this.cfg.publishableKey || this.cfg.anonKey;
+      const wsBase = this.cfg.url.replace(/^http/, 'ws').replace(/\/$/, '');
+      const wsUrl = `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(key)}&vsn=1.0.0`;
+      try {
+        this.ws = new WebSocket(wsUrl);
+      } catch (err) {
+        this.onClose(err);
+        return;
+      }
+
+      this.connectTimer = setTimeout(() => {
+        if (!this.connected && !this.closed) this.close(true);
+      }, timeoutMs);
+
+      this.ws.onopen = () => {
+        if (this.closed) return;
+        this.joinRef = String(this.ref++);
+        this._send({
+          topic: this.channelTopic,
+          event: 'phx_join',
+          payload: {
+            config: {
+              broadcast: { self: false, ack: false },
+              presence: { key: this.clientId },
+            },
+          },
+          ref: this.joinRef,
+        });
+        this.hbTimer = setInterval(() => {
+          this._send({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(this.ref++) });
+        }, 25000);
+      };
+
+      this.ws.onmessage = (ev) => {
+        if (this.closed || typeof ev.data !== 'string') return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+
+        if (msg.event === 'phx_reply' && msg.ref === this.joinRef) {
+          clearTimeout(this.connectTimer);
+          if (msg.payload && msg.payload.status === 'ok') {
+            this.connected = true;
+            this.onConnect();
+          } else {
+            this.close(true);
+          }
+          return;
+        }
+
+        if (msg.topic !== this.channelTopic) return;
+
+        if (msg.event === 'broadcast' && msg.payload) {
+          this.onEvent(msg.payload.event, msg.payload.payload);
+        } else if (msg.event === 'presence_state' && msg.payload) {
+          this.presenceState = msg.payload || {};
+          this.onPresenceSync(this.presenceState);
+        } else if (msg.event === 'presence_diff' && msg.payload) {
+          const joins = msg.payload.joins || {};
+          const leaves = msg.payload.leaves || {};
+          for (const k of Object.keys(joins)) this.presenceState[k] = joins[k];
+          for (const k of Object.keys(leaves)) delete this.presenceState[k];
+          this.onPresenceSync(this.presenceState);
+        }
+      };
+
+      this.ws.onerror = () => {};
+
+      this.ws.onclose = () => {
+        this._cleanupTimers();
+        const wasClosed = this.closed;
+        this.connected = false;
+        if (!wasClosed) {
+          this.closed = true;
+          this.onClose();
+        }
+      };
+    }
+
+    _send(obj) {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify(obj));
+      }
+    }
+
+    broadcast(event, payload) {
+      if (!this.connected) return;
+      this._send({
+        topic: this.channelTopic,
+        event: 'broadcast',
+        payload: { type: 'broadcast', event, payload },
+        ref: String(this.ref++),
+      });
+    }
+
+    trackPresence(meta) {
+      if (!this.connected) return;
+      this._send({
+        topic: this.channelTopic,
+        event: 'presence',
+        payload: { type: 'presence', event: 'track', payload: meta },
+        ref: String(this.ref++),
+      });
+    }
+
+    _cleanupTimers() {
+      clearTimeout(this.connectTimer);
+      clearInterval(this.hbTimer);
+      this.connectTimer = null;
+      this.hbTimer = null;
+    }
+
+    close(triggerCallback = false) {
+      this._cleanupTimers();
+      if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this._send({ topic: this.channelTopic, event: 'phx_leave', payload: {}, ref: String(this.ref++) });
+        } catch (_) {}
+      }
+      this.connected = false;
+      this.closed = true;
+      try { if (this.ws) this.ws.close(); } catch (_) {}
+      this.ws = null;
+      if (triggerCallback) this.onClose();
+    }
+  }
+
+  /* ---------- Transport 2 (Fallback): Pure-JS MQTT 3.1.1 over WSS ---------- */
   function encodeVarLen(len) {
     const out = [];
     let n = len;
@@ -113,17 +263,13 @@
     for (const p of parts) total += p.length;
     const out = new Uint8Array(total);
     let off = 0;
-    for (const p of parts) {
-      out.set(p, off);
-      off += p.length;
-    }
+    for (const p of parts) { out.set(p, off); off += p.length; }
     return out;
   }
 
-  function buildPacket(typeFlags, bodyParts) {
+  function buildMqttPacket(typeFlags, bodyParts) {
     const body = concatBytes(bodyParts);
-    const vlen = new Uint8Array(encodeVarLen(body.length));
-    return concatBytes([new Uint8Array([typeFlags]), vlen, body]);
+    return concatBytes([new Uint8Array([typeFlags]), new Uint8Array(encodeVarLen(body.length)), body]);
   }
 
   class MiniMqtt {
@@ -155,28 +301,24 @@
       }
 
       this.connectTimer = setTimeout(() => {
-        if (!this.connected && !this.closed) {
-          this.close(true);
-        }
+        if (!this.connected && !this.closed) this.close(true);
       }, timeoutMs);
 
       this.ws.onopen = () => {
         if (this.closed) return;
         const hasWill = Boolean(this.willTopic);
-        const flags = 0x02 | (hasWill ? 0x24 : 0x00); // CleanSession | WillFlag + WillRetain
+        const flags = 0x02 | (hasWill ? 0x24 : 0x00);
         const varHdr = new Uint8Array([
-          0x00, 0x04, 0x4D, 0x51, 0x54, 0x54, // "MQTT"
-          0x04,                               // Protocol level 4 (3.1.1)
-          flags,
-          (this.keepAlive >> 8) & 0xFF,
-          this.keepAlive & 0xFF,
+          0x00, 0x04, 0x4D, 0x51, 0x54, 0x54,
+          0x04, flags,
+          (this.keepAlive >> 8) & 0xFF, this.keepAlive & 0xFF,
         ]);
         const payload = [encodeUtf8Field(this.clientId)];
         if (hasWill) {
           payload.push(encodeUtf8Field(this.willTopic));
           payload.push(encodeUtf8Field(this.willPayload));
         }
-        this._send(buildPacket(0x10, [varHdr, ...payload]));
+        this._send(buildMqttPacket(0x10, [varHdr, ...payload]));
       };
 
       this.ws.onmessage = (ev) => {
@@ -186,47 +328,33 @@
         this._drain();
       };
 
-      this.ws.onerror = () => {
-        // onclose will handle cleanup
-      };
+      this.ws.onerror = () => {};
 
       this.ws.onclose = () => {
         this._cleanupTimers();
         const wasClosed = this.closed;
         this.connected = false;
-        if (!wasClosed) {
-          this.closed = true;
-          this.onClose();
-        }
+        if (!wasClosed) { this.closed = true; this.onClose(); }
       };
     }
 
     _send(bytes) {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(bytes);
-      }
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(bytes);
     }
 
     _drain() {
       while (this.rxBuf.length >= 2) {
         const hdr = this.rxBuf[0];
-        let mult = 1;
-        let remLen = 0;
-        let idx = 1;
-        let done = false;
+        let mult = 1, remLen = 0, idx = 1, done = false;
         while (idx < this.rxBuf.length && idx <= 4) {
           const b = this.rxBuf[idx++];
           remLen += (b & 0x7F) * mult;
-          if ((b & 0x80) === 0) {
-            done = true;
-            break;
-          }
+          if ((b & 0x80) === 0) { done = true; break; }
           mult *= 128;
         }
-        if (!done) return; // wait for more bytes
+        if (!done) return;
         const total = idx + remLen;
-        if (this.rxBuf.length < total) return; // incomplete packet
-
+        if (this.rxBuf.length < total) return;
         const body = this.rxBuf.subarray(idx, total);
         this.rxBuf = total < this.rxBuf.length ? this.rxBuf.slice(total) : new Uint8Array(0);
         this._handlePacket(hdr, body);
@@ -236,7 +364,6 @@
     _handlePacket(hdr, body) {
       const type = hdr >> 4;
       if (type === 2) {
-        // CONNACK
         clearTimeout(this.connectTimer);
         if (body.length >= 2 && body[1] === 0) {
           this.connected = true;
@@ -248,20 +375,15 @@
           this.close(true);
         }
       } else if (type === 3) {
-        // PUBLISH
         if (body.length < 2) return;
         const topicLen = (body[0] << 8) | body[1];
-        const topicStart = 2;
-        const topicEnd = topicStart + topicLen;
+        const topicEnd = 2 + topicLen;
         if (topicEnd > body.length) return;
-        const topic = dec.decode(body.subarray(topicStart, topicEnd));
+        const topic = dec.decode(body.subarray(2, topicEnd));
         const qos = (hdr >> 1) & 0x03;
-        const payloadStart = topicEnd + (qos > 0 ? 2 : 0);
-        const payload = dec.decode(body.subarray(payloadStart));
-        const retained = Boolean(hdr & 0x01);
-        this.onMessage(topic, payload, retained);
+        const payload = dec.decode(body.subarray(topicEnd + (qos > 0 ? 2 : 0)));
+        this.onMessage(topic, payload);
       }
-      // SUBACK (9) & PINGRESP (13) handled silently
     }
 
     subscribe(topics) {
@@ -269,19 +391,13 @@
       const pid = this.packetId++;
       if (this.packetId > 65000) this.packetId = 1;
       const parts = [new Uint8Array([(pid >> 8) & 0xFF, pid & 0xFF])];
-      for (const t of topics) {
-        parts.push(encodeUtf8Field(t));
-        parts.push(new Uint8Array([0x00])); // QoS 0
-      }
-      this._send(buildPacket(0x82, parts));
+      for (const t of topics) { parts.push(encodeUtf8Field(t)); parts.push(new Uint8Array([0x00])); }
+      this._send(buildMqttPacket(0x82, parts));
     }
 
     publish(topic, payloadStr, retain = false) {
       if (!this.connected) return;
-      const flags = 0x30 | (retain ? 0x01 : 0x00);
-      const tField = encodeUtf8Field(topic);
-      const pBytes = enc.encode(payloadStr);
-      this._send(buildPacket(flags, [tField, pBytes]));
+      this._send(buildMqttPacket(0x30 | (retain ? 0x01 : 0x00), [encodeUtf8Field(topic), enc.encode(payloadStr)]));
     }
 
     _cleanupTimers() {
@@ -293,49 +409,41 @@
 
     close(triggerCallback = false) {
       this._cleanupTimers();
-      const wasConnected = this.connected;
+      if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try { this.ws.send(new Uint8Array([0xE0, 0x00])); } catch (_) {}
+      }
       this.connected = false;
       this.closed = true;
-      try {
-        if (wasConnected && this.ws && this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(new Uint8Array([0xE0, 0x00])); // DISCONNECT
-        }
-      } catch (_) {}
-      try {
-        if (this.ws) this.ws.close();
-      } catch (_) {}
+      try { if (this.ws) this.ws.close(); } catch (_) {}
       this.ws = null;
       if (triggerCallback) this.onClose();
     }
   }
 
-  /* ---------- Room & Multi-Presenter Sync Controller ---------- */
+  /* ---------- Unified Multi-Presenter Sync Controller ---------- */
   const CLIENT_ID = 'c_' + Math.random().toString(36).slice(2, 10);
 
   const SYNC = {
     active: false,
-    status: 'offline', // 'offline' | 'connecting' | 'connected' | 'reconnecting'
+    status: 'offline',
     room: '',
     verifier: '',
     pin: '',
-    role: 'viewer', // 'host' | 'viewer'
+    role: 'viewer',
     name: '',
-    brokerIdx: 0,
+    transportIdx: 0,
     brokerName: '',
     clientId: CLIENT_ID,
-    mqtt: null,
+    conn: null,
+    connKind: '',
     bc: null,
-    peers: new Map(), // cid -> { name, role, ts }
+    peers: new Map(),
     lastSeq: 0,
     lastState: null,
     stateProvider: null,
     heartbeatTimer: null,
     reconnectTimer: null,
-    listeners: {
-      state: [],
-      status: [],
-      peers: [],
-    },
+    listeners: { state: [], status: [], peers: [] },
 
     on(event, fn) {
       if (this.listeners[event]) this.listeners[event].push(fn);
@@ -355,6 +463,10 @@
       return `safesms-deck-v1/${this.room}/${this.verifier}`;
     },
 
+    _channelName() {
+      return `safesms-${this.room}-${this.verifier}`.toLowerCase();
+    },
+
     _setStatus(st) {
       this.status = st;
       this._emit('status', this.getInfo());
@@ -362,10 +474,10 @@
 
     getInfo() {
       const now = Date.now();
-      let hosts = [];
+      const hosts = [];
       let viewerCount = 0;
       for (const [cid, p] of this.peers.entries()) {
-        if (now - (p.ts || 0) > 95000) {
+        if (now - (p.ts || 0) > 95000 && this.connKind !== 'supabase') {
           this.peers.delete(cid);
           continue;
         }
@@ -400,12 +512,11 @@
       this.verifier = verifier;
       this.role = opts.role === 'host' ? 'host' : 'viewer';
       this.name = String(opts.name || '').trim().slice(0, 24) || (this.role === 'host' ? 'Илтгэгч' : 'Үзэгч');
-      this.brokerIdx = opts.broker === 'hivemq' ? 1 : 0;
+      this.transportIdx = opts.broker === 'emqx' ? 1 : opts.broker === 'hivemq' ? 2 : 0;
       this.lastSeq = 0;
       this.peers.clear();
       this.peers.set(CLIENT_ID, { name: this.name, role: this.role, ts: Date.now() });
 
-      // Parallel local BroadcastChannel (sub-2ms sync across same-device tabs even offline)
       if (typeof BroadcastChannel !== 'undefined') {
         try {
           this.bc = new BroadcastChannel(`safesms-sync:${room}:${verifier}`);
@@ -420,7 +531,7 @@
       }
 
       this._setStatus('connecting');
-      this._openMqtt();
+      this._openTransport();
 
       this.heartbeatTimer = setInterval(() => {
         if (this.active) this._publishPresence();
@@ -430,84 +541,120 @@
       return true;
     },
 
-    _openMqtt() {
+    _openTransport() {
       if (!this.active) return;
       clearTimeout(this.reconnectTimer);
-      const broker = BROKERS[this.brokerIdx % BROKERS.length];
-      this.brokerName = broker.name;
+      const tr = TRANSPORTS[this.transportIdx % TRANSPORTS.length];
+      this.brokerName = tr.name;
+      this.connKind = tr.kind;
 
+      if (tr.kind === 'supabase') {
+        const sb = new MiniSupabaseRealtime(SUPABASE_CFG, {
+          channelName: this._channelName(),
+          clientId: CLIENT_ID,
+          onConnect: () => {
+            if (!this.active || this.conn !== sb) return;
+            this._setStatus('connected');
+            sb.trackPresence({ name: this.name, role: this.role, ts: Date.now() });
+            setTimeout(() => {
+              if (!this.active || this.conn !== sb || !sb.connected) return;
+              this._publishHello();
+              if (this.role === 'host' && this.lastState && this.lastState.cid === CLIENT_ID) {
+                sb.broadcast('state', this.lastState);
+              }
+            }, 120);
+          },
+          onEvent: (event, payload) => {
+            if (!this.active || this.conn !== sb || !payload) return;
+            if (event === 'state') this._ingestState(payload);
+            else if (event === 'hello') this._handleHello(payload.cid, payload);
+            else if (event === 'p') this._ingestPresence(payload.cid, payload);
+            else if (event === 'bye' && payload.cid) {
+              this.peers.delete(payload.cid);
+              this._emit('peers', this.getInfo());
+            }
+          },
+          onPresenceSync: (stateMap) => {
+            if (!this.active || this.conn !== sb) return;
+            const next = new Map();
+            next.set(CLIENT_ID, { name: this.name, role: this.role, ts: Date.now() });
+            for (const [cid, entry] of Object.entries(stateMap || {})) {
+              const metas = entry && Array.isArray(entry.metas) ? entry.metas : [];
+              if (!metas.length) continue;
+              const m = metas[metas.length - 1];
+              next.set(cid, { name: m.name || 'Гишүүн', role: m.role || 'viewer', ts: Date.now() });
+            }
+            this.peers = next;
+            this._emit('peers', this.getInfo());
+          },
+          onClose: () => {
+            if (!this.active || this.conn !== sb) return;
+            this.conn = null;
+            this.transportIdx = (this.transportIdx + 1) % TRANSPORTS.length;
+            this._setStatus('reconnecting');
+            this.reconnectTimer = setTimeout(() => this._openTransport(), 1500);
+          },
+        });
+        this.conn = sb;
+        sb.open(6500);
+        return;
+      }
+
+      // Fallback MQTT WSS
       const base = this._baseTopic();
-      const myPresenceTopic = `${base}/p/${CLIENT_ID}`;
-
-      const client = new MiniMqtt(broker.url, {
+      const mq = new MiniMqtt(tr.url, {
         clientId: `safesms_${CLIENT_ID}_${Math.floor(Math.random() * 999)}`,
-        willTopic: myPresenceTopic,
+        willTopic: `${base}/p/${CLIENT_ID}`,
         willPayload: '',
         keepAlive: 25,
         onConnect: () => {
-          if (!this.active || this.mqtt !== client) return;
+          if (!this.active || this.conn !== mq) return;
           this._setStatus('connected');
-          client.subscribe([`${base}/state`, `${base}/p/+`, `${base}/hello`]);
-          // Short delay so broker registers SUBACK before hello replies return
+          mq.subscribe([`${base}/state`, `${base}/p/+`, `${base}/hello`]);
           setTimeout(() => {
-            if (!this.active || this.mqtt !== client || !client.connected) return;
+            if (!this.active || this.conn !== mq || !mq.connected) return;
             this._publishPresence();
             this._publishHello();
             if (this.role === 'host' && this.lastState && this.lastState.cid === CLIENT_ID) {
-              client.publish(`${base}/state`, JSON.stringify(this.lastState), true);
+              mq.publish(`${base}/state`, JSON.stringify(this.lastState), false);
             }
           }, 120);
         },
         onMessage: (topic, payload) => {
-          if (!this.active || this.mqtt !== client) return;
+          if (!this.active || this.conn !== mq) return;
           if (topic === `${base}/state`) {
             if (!payload) return;
-            try {
-              const obj = JSON.parse(payload);
-              this._ingestState(obj);
-            } catch (_) {}
+            try { this._ingestState(JSON.parse(payload)); } catch (_) {}
           } else if (topic === `${base}/hello`) {
             if (!payload) return;
-            try {
-              const h = JSON.parse(payload);
-              this._handleHello(h.cid, h);
-            } catch (_) {}
+            try { const h = JSON.parse(payload); this._handleHello(h.cid, h); } catch (_) {}
           } else if (topic.startsWith(`${base}/p/`)) {
             const cid = topic.slice(`${base}/p/`.length);
-            if (!payload) {
-              this.peers.delete(cid);
-              this._emit('peers', this.getInfo());
-              return;
-            }
+            if (!payload) { this.peers.delete(cid); this._emit('peers', this.getInfo()); return; }
             try {
               const p = JSON.parse(payload);
-              if (p.bye) {
-                this.peers.delete(cid);
-                this._emit('peers', this.getInfo());
-                return;
-              }
+              if (p.bye) { this.peers.delete(cid); this._emit('peers', this.getInfo()); return; }
               this._ingestPresence(cid, p);
             } catch (_) {}
           }
         },
         onClose: () => {
-          if (!this.active || this.mqtt !== client) return;
-          this.mqtt = null;
-          this.brokerIdx = (this.brokerIdx + 1) % BROKERS.length;
+          if (!this.active || this.conn !== mq) return;
+          this.conn = null;
+          this.transportIdx = (this.transportIdx + 1) % TRANSPORTS.length;
           this._setStatus('reconnecting');
-          this.reconnectTimer = setTimeout(() => this._openMqtt(), 1800);
+          this.reconnectTimer = setTimeout(() => this._openTransport(), 1800);
         },
       });
-
-      this.mqtt = client;
-      client.open(5500);
+      this.conn = mq;
+      mq.open(5500);
     },
 
     _publishHello() {
       const h = { cid: CLIENT_ID, name: this.name, role: this.role, ts: Date.now() };
-      const base = this._baseTopic();
-      if (this.mqtt && this.mqtt.connected) {
-        this.mqtt.publish(`${base}/hello`, JSON.stringify(h), false);
+      if (this.conn && this.conn.connected) {
+        if (this.connKind === 'supabase') this.conn.broadcast('hello', h);
+        else this.conn.publish(`${this._baseTopic()}/hello`, JSON.stringify(h), false);
       }
       if (this.bc) {
         try { this.bc.postMessage({ kind: 'hello', cid: CLIENT_ID, payload: h }); } catch (_) {}
@@ -517,9 +664,7 @@
     _handleHello(cid, h) {
       if (!cid || cid === CLIENT_ID) return;
       this._ingestPresence(cid, h);
-      // Reply immediately with our presence so newcomer sees everyone even if broker ignores retain
       this._publishPresence();
-      // If we are a host and have authoritative state, sync newcomer immediately
       if (this.role === 'host') {
         const snap = this.lastState || (this.stateProvider ? Object.assign({}, this.stateProvider(), {
           v: 1,
@@ -532,8 +677,9 @@
             seq: Math.max(snap.seq || 0, this.lastSeq || Date.now()),
             cid: CLIENT_ID,
           });
-          if (this.mqtt && this.mqtt.connected) {
-            this.mqtt.publish(`${this._baseTopic()}/state`, JSON.stringify(reply), false);
+          if (this.conn && this.conn.connected) {
+            if (this.connKind === 'supabase') this.conn.broadcast('state', reply);
+            else this.conn.publish(`${this._baseTopic()}/state`, JSON.stringify(reply), false);
           }
           if (this.bc) {
             try { this.bc.postMessage({ kind: 'state', cid: CLIENT_ID, payload: reply }); } catch (_) {}
@@ -543,11 +689,15 @@
     },
 
     _publishPresence() {
-      const p = { name: this.name, role: this.role, ts: Date.now() };
+      const p = { cid: CLIENT_ID, name: this.name, role: this.role, ts: Date.now() };
       this.peers.set(CLIENT_ID, p);
-      const base = this._baseTopic();
-      if (this.mqtt && this.mqtt.connected) {
-        this.mqtt.publish(`${base}/p/${CLIENT_ID}`, JSON.stringify(p), false);
+      if (this.conn && this.conn.connected) {
+        if (this.connKind === 'supabase') {
+          this.conn.trackPresence({ name: this.name, role: this.role, ts: Date.now() });
+          this.conn.broadcast('p', p);
+        } else {
+          this.conn.publish(`${this._baseTopic()}/p/${CLIENT_ID}`, JSON.stringify(p), false);
+        }
       }
       if (this.bc) {
         try { this.bc.postMessage({ kind: 'presence', cid: CLIENT_ID, payload: p }); } catch (_) {}
@@ -580,9 +730,9 @@
         by: this.name,
       });
       this.lastState = msg;
-      const json = JSON.stringify(msg);
-      if (this.mqtt && this.mqtt.connected) {
-        this.mqtt.publish(`${this._baseTopic()}/state`, json, true);
+      if (this.conn && this.conn.connected) {
+        if (this.connKind === 'supabase') this.conn.broadcast('state', msg);
+        else this.conn.publish(`${this._baseTopic()}/state`, JSON.stringify(msg), false);
       }
       if (this.bc) {
         try { this.bc.postMessage({ kind: 'state', cid: CLIENT_ID, payload: msg }); } catch (_) {}
@@ -607,12 +757,13 @@
       clearTimeout(this.reconnectTimer);
       this.heartbeatTimer = null;
       this.reconnectTimer = null;
-      if (this.mqtt) {
-        if (this.mqtt.connected && this.room && this.verifier) {
-          this.mqtt.publish(`${this._baseTopic()}/p/${CLIENT_ID}`, JSON.stringify({ bye: true }), false);
+      if (this.conn) {
+        if (this.conn.connected && this.room && this.verifier) {
+          if (this.connKind === 'supabase') this.conn.broadcast('bye', { cid: CLIENT_ID });
+          else this.conn.publish(`${this._baseTopic()}/p/${CLIENT_ID}`, JSON.stringify({ bye: true }), false);
         }
-        this.mqtt.close(false);
-        this.mqtt = null;
+        this.conn.close(false);
+        this.conn = null;
       }
       if (this.bc) {
         try { this.bc.close(); } catch (_) {}
@@ -638,13 +789,7 @@
       return { room: r, pin: p, verifier: v, viewerUrl, remoteUrl, hostUrl };
     },
 
-    utils: {
-      cleanRoom,
-      cleanPin,
-      computeVerifier,
-      randomRoomCode,
-      sha256Hex,
-    },
+    utils: { cleanRoom, cleanPin, computeVerifier, randomRoomCode, sha256Hex },
   };
 
   window.addEventListener('beforeunload', () => {
