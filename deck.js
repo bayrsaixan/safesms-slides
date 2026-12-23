@@ -33,7 +33,14 @@
     draftPin: '2026',
     draftName: '',
     joinError: '',
+    customNotes: {}, // { [slideId]: { speaker_name, target_sec, notes_text, updated_by, updated_at } }
+    editingNotes: false,
+    noteDraft: null, // preserves unsaved text/speaker/sec if PIN error occurs
+    noteBusy: false,
+    noteError: '',
   };
+
+  const TEAM_SHORT_NAMES = ['Эрдэнэбадрах', 'Мягмаржав', 'Золбаяр', 'Сарантуяа', 'Баярсайхан'];
 
   const SLIDE_TITLES = [
     'Аюулгүй дамжуулалт · 0 товшилт',
@@ -873,9 +880,167 @@
     const elapsedTotalSec = (t.elapsedSec || 0) + runDelta;
     const remainingSec = (t.durationSec || 600) - elapsedTotalSec;
     const slideElapsedSec = t.running && t.slideChangedAt ? Math.max(0, (now - t.slideChangedAt) / 1000) : 0;
-    const slideTargetSec = SLIDE_TARGETS[STATE.idx] || 60;
+    const slideTargetSec = getSlideNoteInfo(STATE.idx).targetSec;
     const level = remainingSec <= 60 ? 'danger' : remainingSec <= 120 ? 'warn' : 'ok';
     return { remainingSec, elapsedTotalSec, slideElapsedSec, slideTargetSec, level };
+  }
+
+  /* ---------- Team Editable Speaking Notes (Supabase Postgres + Realtime) ---------- */
+  function getSlideNoteInfo(idx) {
+    const s = SLIDES[idx] || SLIDES[0];
+    const custom = STATE.customNotes[s.id];
+    return {
+      slideId: s.id,
+      speaker: (custom && custom.speaker_name) || '',
+      targetSec: (custom && custom.target_sec) || SLIDE_TARGETS[idx] || 60,
+      notes: custom && typeof custom.notes_text === 'string' ? custom.notes_text : s.notes,
+      defaultNotes: s.notes,
+      defaultTargetSec: SLIDE_TARGETS[idx] || 60,
+      updatedBy: (custom && custom.updated_by) || '',
+    };
+  }
+
+  function getSavedEditPin() {
+    if (SYNC && SYNC.pin) return SYNC.pin;
+    try { return localStorage.getItem('safesms_note_pin') || ''; } catch (_) { return ''; }
+  }
+
+  function buildNoteEditorHtml(prefix) {
+    const ni = getSlideNoteInfo(STATE.idx);
+    const dr = STATE.noteDraft && STATE.noteDraft.slideId === ni.slideId ? STATE.noteDraft : null;
+    const spVal = dr ? dr.speaker : ni.speaker;
+    const secVal = dr ? dr.targetSec : ni.targetSec;
+    const txtVal = dr ? dr.notes : ni.notes;
+    const pinVal = getSavedEditPin();
+    return `
+      <div class="ne-form" data-ne-scope="${prefix}">
+        <div class="sync-field">
+          <label>ХЭН ЯРИХ ВЭ? (1 ДАРЖ СОНГОХ ЭСВЭЛ БИЧИХ)</label>
+          <div class="ne-chips">
+            ${TEAM_SHORT_NAMES.map((nm) => `<button class="ne-chip ${spVal === nm ? 'active' : ''}" type="button" data-ne-pick="${esc(nm)}">${esc(nm)}</button>`).join('')}
+          </div>
+        </div>
+        <div class="ne-row-3">
+          <div class="sync-field">
+            <label>ИЛТГЭГЧИЙН НЭР</label>
+            <input class="sync-input" data-ne-speaker value="${esc(spVal)}" placeholder="Жнь: Сарантуяа" />
+          </div>
+          <div class="sync-field">
+            <label>ХУГАЦАА (СЕК)</label>
+            <input class="sync-input" type="number" min="10" max="600" data-ne-sec value="${secVal}" />
+          </div>
+          <div class="sync-field">
+            <label>БАГИЙН PIN</label>
+            <input class="sync-input" type="password" data-ne-pin value="${esc(pinVal)}" placeholder="2026" />
+          </div>
+        </div>
+        <div class="sync-field">
+          <label>ЯРИХ ТЕКСТ (SPEAKER NOTES · БҮХ БАГИЙН УТСАНД ХАДГАЛАГДАНА)</label>
+          <textarea class="ne-textarea" data-ne-text placeholder="Энэ слайд дээр ярих үгээ энд бичнэ үү...">${esc(txtVal)}</textarea>
+        </div>
+        ${STATE.noteError ? `<div class="ne-status err">${esc(STATE.noteError)}</div>` : ''}
+        <div class="rm-act-row">
+          <button class="rm-act-btn on" type="button" data-ne-save ${STATE.noteBusy ? 'disabled' : ''}>${STATE.noteBusy ? '⏳ Хадгалж байна...' : '💾 Багийн санд хадгалах'}</button>
+          <button class="rm-act-btn" type="button" data-ne-default title="Анхны бэлэн текст рүү буцаах">↺ Анхны үг</button>
+          <button class="rm-act-btn" type="button" data-ne-cancel>Болих</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderNotesDrawer() {
+    const s = SLIDES[STATE.idx];
+    const ni = getSlideNoteInfo(STATE.idx);
+    const isPresenter = !SYNC || !SYNC.active || SYNC.role === 'host';
+    notesTitle.textContent = `SPEAKER NOTES · ${s.nav}${ni.speaker ? ' · 🎤 ' + ni.speaker : ''}`;
+
+    const editBtn = document.getElementById('notes-edit-btn');
+    if (editBtn) {
+      editBtn.classList.toggle('hidden', !isPresenter);
+      editBtn.textContent = STATE.editingNotes ? '✕ Хаах' : '✏️ Засах';
+    }
+
+    if (STATE.editingNotes && isPresenter) {
+      notesBody.innerHTML = buildNoteEditorHtml('drawer');
+    } else {
+      notesBody.textContent = ni.notes;
+    }
+    refreshTimerDom();
+  }
+
+  async function handleNoteEditorAction(container, e) {
+    const pick = e.target.closest('[data-ne-pick]');
+    if (pick) {
+      const spInp = container.querySelector('[data-ne-speaker]');
+      if (spInp) spInp.value = pick.dataset.nePick;
+      container.querySelectorAll('[data-ne-pick]').forEach((b) => b.classList.toggle('active', b === pick));
+      return true;
+    }
+
+    if (e.target.closest('[data-ne-default]')) {
+      const ni = getSlideNoteInfo(STATE.idx);
+      const ta = container.querySelector('[data-ne-text]');
+      const secInp = container.querySelector('[data-ne-sec]');
+      if (ta) ta.value = ni.defaultNotes;
+      if (secInp) secInp.value = String(ni.defaultTargetSec);
+      return true;
+    }
+
+    if (e.target.closest('[data-ne-cancel]')) {
+      STATE.editingNotes = false;
+      STATE.noteDraft = null;
+      STATE.noteError = '';
+      renderNotesDrawer();
+      if (STATE.remoteMode) renderRemote();
+      return true;
+    }
+
+    if (e.target.closest('[data-ne-save]')) {
+      const speakerName = (container.querySelector('[data-ne-speaker]')?.value || '').trim();
+      const targetSec = Number(container.querySelector('[data-ne-sec]')?.value || 60);
+      const pin = (container.querySelector('[data-ne-pin]')?.value || '').trim();
+      const notesText = container.querySelector('[data-ne-text]')?.value || '';
+      const slideId = SLIDES[STATE.idx].id;
+      STATE.noteDraft = { slideId, speaker: speakerName, targetSec, notes: notesText };
+      if (!pin) {
+        STATE.noteError = 'Хадгалахын тулд багийн PIN (анхдагч: 2026) оруулна уу.';
+        renderNotesDrawer();
+        if (STATE.remoteMode) renderRemote();
+        return true;
+      }
+      STATE.noteBusy = true;
+      STATE.noteError = '';
+      const saveBtn = container.querySelector('[data-ne-save]');
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Хадгалж байна...'; }
+
+      const res = await SYNC.saveNote({
+        pin,
+        slideId,
+        speakerName,
+        targetSec,
+        notesText,
+        updatedBy: (SYNC && SYNC.name) || speakerName || STATE.draftName || 'Гишүүн',
+      });
+      STATE.noteBusy = false;
+
+      if (!res.ok) {
+        STATE.noteError = res.error || 'Хадгалах үед алдаа гарлаа.';
+        renderNotesDrawer();
+        if (STATE.remoteMode) renderRemote();
+        return true;
+      }
+
+      if (res.row) STATE.customNotes[slideId] = res.row;
+      try { localStorage.setItem('safesms_note_pin', pin); } catch (_) {}
+      STATE.editingNotes = false;
+      STATE.noteDraft = null;
+      STATE.noteError = '';
+      renderNotesDrawer();
+      if (STATE.remoteMode) renderRemote();
+      showToast(`✓ ${SLIDES[STATE.idx].nav} ярих текст хадгалагдлаа!`);
+      return true;
+    }
+    return false;
   }
 
   function timerToggle() {
@@ -1022,8 +1187,15 @@
       }
     }
     if (STATE.remoteMode) {
-      renderRemote();
+      if (STATE.editingNotes) {
+        const stTxt = document.getElementById('rm-top-status-txt');
+        if (stTxt) stTxt.textContent = `${info.room || 'OFFLINE'} · ${info.totalPeers} холбогдсон`;
+      } else {
+        renderRemote();
+      }
     }
+    const editBtn = document.getElementById('notes-edit-btn');
+    if (editBtn) editBtn.classList.toggle('hidden', info.active && info.role === 'viewer');
   }
 
   function unlockAudio() {
@@ -1444,8 +1616,7 @@
     renderNav();
     counterEl.textContent = `${STATE.idx + 1} / ${SLIDES.length}`;
     stage.innerHTML = s.render();
-    notesTitle.textContent = `SPEAKER NOTES · ${s.nav}`;
-    notesBody.textContent = s.notes;
+    renderNotesDrawer();
 
     if (updateHash && location.hash !== `#${s.id}`) {
       history.replaceState(null, '', `${location.pathname}${location.search}#${s.id}`);
@@ -1477,6 +1648,8 @@
     if (next === STATE.idx) return;
     STATE.idx = next;
     STATE.videoState = null;
+    STATE.editingNotes = false;
+    STATE.noteError = '';
     if (STATE.timer.running) STATE.timer.slideChangedAt = Date.now();
     if (STATE.activeModal && STATE.activeModal !== 'live') {
       STATE.activeModal = null;
@@ -1672,12 +1845,13 @@
     const tm = getTimerMetrics();
     const curMins = Math.round((STATE.timer.durationSec || 600) / 60);
     const overSlide = tm.slideElapsedSec > tm.slideTargetSec;
+    const ni = getSlideNoteInfo(STATE.idx);
 
     remoteShell.innerHTML = `
       <div class="rm-top">
         <div class="rm-status">
           <span class="live-dot" style="background:${statusDotColor}; box-shadow:0 0 8px ${statusDotColor}"></span>
-          <span>${esc(info.room || 'OFFLINE')} · ${info.totalPeers} холбогдсон</span>
+          <span id="rm-top-status-txt">${esc(info.room || 'OFFLINE')} · ${info.totalPeers} холбогдсон</span>
         </div>
         <div class="rm-top-btns">
           <button class="rm-mini-btn" type="button" data-rm-openlive>📡 Холболт</button>
@@ -1707,7 +1881,7 @@
 
       <div class="rm-hero">
         <div class="rm-hero-meta">
-          <span>${esc(s.nav)}</span>
+          <span>${esc(s.nav)}${ni.speaker ? ` · 🎤 ${esc(ni.speaker)}` : ''}</span>
           <span>${STATE.idx + 1} / ${SLIDES.length}</span>
         </div>
         <h2>${esc(SLIDE_TITLES[STATE.idx])}</h2>
@@ -1726,8 +1900,11 @@
       ${slideCtrlHtml}
 
       <div class="rm-notes">
-        <div class="rm-notes-h">🎙 SPEAKER NOTES · ЯРИХ ХЭСЭГ (ЗӨВХӨН ТАНЫ УТСАНД)</div>
-        <div class="rm-notes-txt">${esc(s.notes)}</div>
+        <div class="rm-notes-head">
+          <div class="rm-notes-h">🎙 SPEAKER NOTES ${ni.speaker ? `<span class="rm-speaker-chip">🎤 ${esc(ni.speaker)}</span>` : ''}</div>
+          <button class="rm-mini-btn" type="button" data-rm-editnote>${STATE.editingNotes ? '✕ Хаах' : '✏️ Засах'}</button>
+        </div>
+        ${STATE.editingNotes ? buildNoteEditorHtml('remote') : `<div class="rm-notes-txt">${esc(ni.notes)}</div>`}
       </div>
     `;
   }
@@ -1819,7 +1996,14 @@
 
   /* ---------- Remote Shell Events ---------- */
   if (remoteShell) {
-    remoteShell.addEventListener('click', (e) => {
+    remoteShell.addEventListener('click', async (e) => {
+      if (await handleNoteEditorAction(remoteShell, e)) return;
+      if (e.target.closest('[data-rm-editnote]')) {
+        STATE.editingNotes = !STATE.editingNotes;
+        STATE.noteError = '';
+        renderRemote();
+        return;
+      }
       if (e.target.closest('[data-rm-openlive]')) return openLiveModal();
       if (e.target.closest('[data-rm-viewslide]')) return setRemoteMode(false);
 
@@ -2049,18 +2233,39 @@
   });
   function toggleNotes() {
     STATE.notesOpen = !STATE.notesOpen;
+    if (!STATE.notesOpen) { STATE.editingNotes = false; STATE.noteError = ''; }
     notesDrawer.classList.toggle('hidden', !STATE.notesOpen);
-    if (STATE.notesOpen) refreshTimerDom();
+    if (STATE.notesOpen) renderNotesDrawer();
   }
-  // Inject private presenter-only timer bar inside Speaker Notes drawer (hidden for Viewers!)
-  if (notesDrawer && notesBody && !document.getElementById('notes-timer-bar')) {
-    const bar = document.createElement('div');
-    bar.id = 'notes-timer-bar';
-    bar.className = 'notes-timer-bar hidden';
-    bar.innerHTML = `<span id="notes-timer-txt">⏱ 10:00</span><div style="display:flex; gap:6px"><button id="notes-timer-toggle" class="notes-timer-btn" type="button">▶ Эхлүүлэх</button><button id="notes-timer-reset" class="notes-timer-btn" type="button">↺</button></div>`;
-    notesDrawer.insertBefore(bar, notesBody);
-    bar.querySelector('#notes-timer-toggle').addEventListener('click', timerToggle);
-    bar.querySelector('#notes-timer-reset').addEventListener('click', timerReset);
+  // Inject private presenter-only Edit button & Timer bar inside Speaker Notes drawer (hidden for Viewers!)
+  if (notesDrawer && notesBody) {
+    const head = notesDrawer.querySelector('.modal-head');
+    if (head && !document.getElementById('notes-edit-btn')) {
+      const eb = document.createElement('button');
+      eb.id = 'notes-edit-btn';
+      eb.type = 'button';
+      eb.className = 'rm-mini-btn';
+      eb.style.marginLeft = 'auto';
+      eb.style.marginRight = '8px';
+      eb.textContent = '✏️ Засах';
+      eb.addEventListener('click', () => {
+        if (!canControl(false)) return;
+        STATE.editingNotes = !STATE.editingNotes;
+        STATE.noteError = '';
+        renderNotesDrawer();
+      });
+      head.insertBefore(eb, document.getElementById('notes-close'));
+    }
+    if (!document.getElementById('notes-timer-bar')) {
+      const bar = document.createElement('div');
+      bar.id = 'notes-timer-bar';
+      bar.className = 'notes-timer-bar hidden';
+      bar.innerHTML = `<span id="notes-timer-txt">⏱ 10:00</span><div style="display:flex; gap:6px"><button id="notes-timer-toggle" class="notes-timer-btn" type="button">▶ Эхлүүлэх</button><button id="notes-timer-reset" class="notes-timer-btn" type="button">↺</button></div>`;
+      notesDrawer.insertBefore(bar, notesBody);
+      bar.querySelector('#notes-timer-toggle').addEventListener('click', timerToggle);
+      bar.querySelector('#notes-timer-reset').addEventListener('click', timerReset);
+    }
+    notesBody.addEventListener('click', (e) => { handleNoteEditorAction(notesBody, e); });
   }
   document.getElementById('btn-notes').addEventListener('click', toggleNotes);
   document.getElementById('notes-close').addEventListener('click', toggleNotes);
@@ -2095,6 +2300,15 @@
     SYNC.on('state', applyRemoteState);
     SYNC.on('status', updateSyncBadge);
     SYNC.on('peers', updateSyncBadge);
+    SYNC.on('note', (row) => {
+      if (!row || !row.slide_id) return;
+      STATE.customNotes[row.slide_id] = row;
+      if (!STATE.editingNotes) {
+        renderNotesDrawer();
+        if (STATE.remoteMode) renderRemote();
+      }
+      showToast(`📝 ${row.speaker_name || row.updated_by || 'Баг'} ярих текст шинэчиллээ`);
+    });
   }
 
   /* ---------- Init ---------- */
@@ -2125,6 +2339,18 @@
   window.SafeSMSEngine.detectBackend().then((info) => {
     engineLbl.textContent = info.live ? (info.llmConfigured ? 'LIVE · GEMINI' : 'LIVE API') : '607KB ML';
     renderSlide(true);
+
+    if (SYNC) {
+      SYNC.loadNotes().then((res) => {
+        if (res && res.notes) {
+          STATE.customNotes = res.notes;
+          if (!STATE.editingNotes) {
+            renderNotesDrawer();
+            if (STATE.remoteMode) renderRemote();
+          }
+        }
+      });
+    }
 
     if (SYNC && qRoom) {
       if (qPin) {

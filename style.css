@@ -1466,3 +1466,75 @@ body.remote-mode #viewport { display: none; }
   font-weight: 700;
   cursor: pointer;
 }
+
+/* ===== Editable Team Speaker Notes (Phone Remote + Presenter Notes Drawer) ===== */
+.rm-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.rm-notes-head .rm-notes-h { margin-bottom: 0; }
+.rm-speaker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #6EE7B7;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.ne-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.ne-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ne-chip {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid #2A364F;
+  background: #121826;
+  color: #CBD5E1;
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ne-chip.active {
+  border-color: var(--orange);
+  background: rgba(255, 77, 26, 0.2);
+  color: #FFE8E0;
+}
+.ne-textarea {
+  width: 100%;
+  min-height: 150px;
+  padding: 12px;
+  border-radius: 11px;
+  border: 1.5px solid #2C3A55;
+  background: #080B12;
+  color: #F8FAFC;
+  font-family: var(--font);
+  font-size: 15.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.ne-textarea:focus { outline: none; border-color: var(--orange); }
+.ne-row { display: grid; grid-template-columns: 1fr 110px; gap: 8px; }
+.ne-row-3 { display: grid; grid-template-columns: 1fr 100px 100px; gap: 8px; }
+@media (max-width: 480px) { .ne-row-3 { grid-template-columns: 1fr 1fr; } }
+.ne-status { font-size: 12.5px; font-weight: 700; color: #34D399; }
+.ne-status.err { color: #FB7185; }
+.rm-notes-txt { white-space: pre-wrap; }
+#notes-body { white-space: pre-wrap; }

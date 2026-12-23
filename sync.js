@@ -443,7 +443,7 @@
     stateProvider: null,
     heartbeatTimer: null,
     reconnectTimer: null,
-    listeners: { state: [], status: [], peers: [] },
+    listeners: { state: [], status: [], peers: [], note: [] },
 
     on(event, fn) {
       if (this.listeners[event]) this.listeners[event].push(fn);
@@ -526,6 +526,7 @@
             if (msg.kind === 'state') this._ingestState(msg.payload);
             else if (msg.kind === 'presence') this._ingestPresence(msg.cid, msg.payload);
             else if (msg.kind === 'hello') this._handleHello(msg.cid, msg.payload);
+            else if (msg.kind === 'note') this._emit('note', msg.payload);
           };
         } catch (_) {}
       }
@@ -569,6 +570,7 @@
             if (event === 'state') this._ingestState(payload);
             else if (event === 'hello') this._handleHello(payload.cid, payload);
             else if (event === 'p') this._ingestPresence(payload.cid, payload);
+            else if (event === 'note') this._emit('note', payload);
             else if (event === 'bye' && payload.cid) {
               this.peers.delete(payload.cid);
               this._emit('peers', this.getInfo());
@@ -787,6 +789,76 @@
       const remoteUrl = `${base}?room=${encodeURIComponent(r)}&pin=${encodeURIComponent(p)}&remote=1`;
       const hostUrl = `${base}?room=${encodeURIComponent(r)}&pin=${encodeURIComponent(p)}&host=1`;
       return { room: r, pin: p, verifier: v, viewerUrl, remoteUrl, hostUrl };
+    },
+
+    /* ---------- Shared Team Speaker Notes (Supabase Postgres + Local Cache) ---------- */
+    async loadNotes() {
+      let cached = {};
+      try { cached = JSON.parse(localStorage.getItem('safesms_custom_notes_v1') || '{}') || {}; } catch (_) {}
+      try {
+        const res = await fetch(
+          `${SUPABASE_CFG.url}/rest/v1/safesms_slide_notes?select=slide_id,speaker_name,target_sec,notes_text,updated_by,updated_at`,
+          { headers: { apikey: SUPABASE_CFG.publishableKey } }
+        );
+        if (res.ok) {
+          const rows = await res.json();
+          const map = Object.assign({}, cached);
+          if (Array.isArray(rows)) {
+            rows.forEach((row) => {
+              if (row && row.slide_id) map[row.slide_id] = row;
+            });
+          }
+          try { localStorage.setItem('safesms_custom_notes_v1', JSON.stringify(map)); } catch (_) {}
+          return { ok: true, source: 'supabase', notes: map };
+        }
+      } catch (_) {}
+      return { ok: false, source: 'cache', notes: cached };
+    },
+
+    async saveNote({ pin, slideId, speakerName, targetSec, notesText, updatedBy }) {
+      const body = {
+        p_pin: cleanPin(pin),
+        p_slide_id: String(slideId || ''),
+        p_speaker_name: String(speakerName || '').trim().slice(0, 60),
+        p_target_sec: Math.max(10, Math.min(600, Math.round(Number(targetSec) || 60))),
+        p_notes_text: String(notesText || '').slice(0, 4000),
+        p_updated_by: String(updatedBy || speakerName || '').trim().slice(0, 60),
+      };
+      try {
+        const res = await fetch(`${SUPABASE_CFG.url}/rest/v1/rpc/save_safesms_slide_note`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_CFG.publishableKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          const rawMsg = (data && (data.message || data.hint || data.details)) || '';
+          if (rawMsg.includes('INVALID_PIN') || res.status === 401 || res.status === 403) {
+            return { ok: false, error: 'Багийн PIN код буруу байна (Анхдагч PIN: 2026).' };
+          }
+          return { ok: false, error: rawMsg || 'Хадгалах үед алдаа гарлаа.' };
+        }
+        const row = Array.isArray(data) ? data[0] : data;
+        if (row && row.slide_id) {
+          try {
+            const cached = JSON.parse(localStorage.getItem('safesms_custom_notes_v1') || '{}') || {};
+            cached[row.slide_id] = row;
+            localStorage.setItem('safesms_custom_notes_v1', JSON.stringify(cached));
+          } catch (_) {}
+          if (this.conn && this.conn.connected && this.connKind === 'supabase') {
+            this.conn.broadcast('note', row);
+          }
+          if (this.bc) {
+            try { this.bc.postMessage({ kind: 'note', cid: CLIENT_ID, payload: row }); } catch (_) {}
+          }
+        }
+        return { ok: true, row };
+      } catch (err) {
+        return { ok: false, error: 'Интернет холболт шалгана уу.' };
+      }
     },
 
     utils: { cleanRoom, cleanPin, computeVerifier, randomRoomCode, sha256Hex },
