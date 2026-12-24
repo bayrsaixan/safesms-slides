@@ -59,6 +59,8 @@
   const SLIDE_TARGETS = [70, 30, 30, 60, 60, 60, 70, 60, 40, 40];
 
   let applyingRemote = false;
+  let remoteVideoLockUntil = 0;
+  let vidPushDebounce = null;
   let toastTimer = null;
   let wakeLockSentinel = null;
 
@@ -123,8 +125,8 @@
           <div class="s2-frame rise" style="--i:0">
             <div class="s2-top-txt">01 / БОДИТ ТҮҮХ (1:06) &nbsp;·&nbsp; МОНГОЛЫН ӨНЦӨГ БУЛАН БҮРТ — АЮУЛГҮЙ ДОХИО</div>
             <div class="s2-video-wrap">
-              <video controls playsinline preload="metadata" poster="assets/story-poster.jpg">
-                <source src="assets/story-66s.mp4" type="video/mp4" />
+              <video controls playsinline preload="auto" poster="assets/story-poster.jpg">
+                <source src="assets/story-66s.mp4?v=20261224c" type="video/mp4" />
               </video>
             </div>
             <div class="s2-bot">
@@ -462,7 +464,7 @@
 
         const videoHtml = `
           <div class="s7-video-shell rise" style="--i:1">
-            <video id="s7-vid" controls playsinline preload="metadata" poster="assets/demo-poster.png">
+            <video id="s7-vid" controls playsinline preload="auto" poster="assets/demo-poster.png">
               <source src="assets/demo-60s.mp4?v=20261224b" type="video/mp4" />
             </video>
           </div>
@@ -876,11 +878,21 @@
       : 0;
     let videoSnap = null;
     if (STATE.videoState) {
-      videoSnap = Object.assign({}, STATE.videoState, {
-        elapsedSinceAtSec: STATE.videoState.playing && STATE.videoState.at
-          ? Math.max(0, (now - STATE.videoState.at) / 1000)
-          : 0,
-      });
+      const liveVid = !STATE.remoteMode && STATE.videoState.slide === STATE.idx ? stage.querySelector('video') : null;
+      if (liveVid && liveVid.readyState >= 1) {
+        videoSnap = Object.assign({}, STATE.videoState, {
+          playing: !liveVid.paused,
+          time: Math.round((liveVid.currentTime || 0) * 10) / 10,
+          at: now,
+          elapsedSinceAtSec: 0,
+        });
+      } else {
+        videoSnap = Object.assign({}, STATE.videoState, {
+          elapsedSinceAtSec: STATE.videoState.playing && STATE.videoState.at
+            ? Math.max(0, (now - STATE.videoState.at) / 1000)
+            : 0,
+        });
+      }
     }
     return {
       idx: STATE.idx,
@@ -1600,40 +1612,50 @@
 
     const elapsed = vState.playing && vState.at ? Math.max(0, (Date.now() - vState.at) / 1000) : 0;
     const targetTime = Math.max(0, (vState.time || 0) + (elapsed < 120 ? elapsed : 0));
+    const seekThreshold = vState.explicitSeek ? 0.6 : 2.2;
 
     const syncPlay = () => {
-      applyingRemote = true;
-      try {
-        if (Math.abs((vid.currentTime || 0) - targetTime) > 0.75) {
+      // Independent 2.2s echo lock prevents co-presenter (Host) browsers from echoing play/seeked back in a ping-pong loop!
+      remoteVideoLockUntil = Date.now() + 2200;
+      const curTime = vid.currentTime || 0;
+      const drift = Math.abs(curTime - targetTime);
+
+      if (vState.playing) {
+        // Already playing within acceptable network buffer tolerance -> do NOT re-seek or stutter!
+        if (!vid.paused && drift <= seekThreshold) return;
+        if (drift > seekThreshold) {
           try { vid.currentTime = targetTime; } catch (_) {}
         }
-        if (vState.playing) {
-          const p = vid.play();
-          if (p && typeof p.catch === 'function') {
-            p.catch(() => {
-              vid.muted = true;
-              vid.play().catch(() => {});
-              const wrap = vid.parentElement;
-              if (wrap && !wrap.querySelector('.vid-unmute-btn')) {
-                const ub = document.createElement('button');
-                ub.type = 'button';
-                ub.className = 'vid-unmute-btn';
-                ub.textContent = '🔇 Дуу нээх (дарна уу)';
-                ub.addEventListener('click', () => {
-                  vid.muted = false;
-                  STATE.audioUnlocked = true;
-                  if (audioUnlockBtn) audioUnlockBtn.classList.add('hidden');
-                  ub.remove();
-                });
-                wrap.appendChild(ub);
-              }
-            });
-          }
-        } else {
-          vid.pause();
+        const p = vid.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            remoteVideoLockUntil = Math.max(remoteVideoLockUntil, Date.now() + 900);
+          }).catch(() => {
+            remoteVideoLockUntil = Math.max(remoteVideoLockUntil, Date.now() + 1400);
+            vid.muted = true;
+            vid.play().catch(() => {});
+            const wrap = vid.parentElement;
+            if (wrap && !wrap.querySelector('.vid-unmute-btn')) {
+              const ub = document.createElement('button');
+              ub.type = 'button';
+              ub.className = 'vid-unmute-btn';
+              ub.textContent = '🔇 Дуу нээх (дарна уу)';
+              ub.addEventListener('click', () => {
+                vid.muted = false;
+                STATE.audioUnlocked = true;
+                if (audioUnlockBtn) audioUnlockBtn.classList.add('hidden');
+                ub.remove();
+              });
+              wrap.appendChild(ub);
+            }
+          });
         }
-      } finally {
-        setTimeout(() => { applyingRemote = false; }, 120);
+      } else {
+        if (vid.paused && drift <= 1.2) return;
+        if (drift > 1.2) {
+          try { vid.currentTime = targetTime; } catch (_) {}
+        }
+        vid.pause();
       }
     };
 
@@ -1646,21 +1668,32 @@
     if (!vid) return;
     const slideIdx = STATE.idx;
 
-    const pushVid = (playing) => {
-      if (applyingRemote || !canControl(false)) return;
-      STATE.videoState = {
-        slide: slideIdx,
-        playing,
-        time: Math.round((vid.currentTime || 0) * 10) / 10,
-        at: Date.now(),
-      };
-      broadcastSync();
-      if (STATE.remoteMode) renderRemote();
+    // Direct user interaction on the video element unlocks immediate manual control
+    const allowManual = () => { remoteVideoLockUntil = 0; };
+    vid.addEventListener('pointerdown', allowManual);
+    vid.addEventListener('keydown', allowManual);
+
+    const pushVid = (playing, explicitSeek = false) => {
+      if (applyingRemote || Date.now() < remoteVideoLockUntil || !canControl(false)) return;
+      clearTimeout(vidPushDebounce);
+      vidPushDebounce = setTimeout(() => {
+        if (applyingRemote || Date.now() < remoteVideoLockUntil || !canControl(false)) return;
+        if (STATE.idx !== slideIdx) return;
+        STATE.videoState = {
+          slide: slideIdx,
+          playing: !vid.paused,
+          time: Math.round((vid.currentTime || 0) * 10) / 10,
+          at: Date.now(),
+          explicitSeek: Boolean(explicitSeek),
+        };
+        broadcastSync();
+        if (STATE.remoteMode && !STATE.editingNotes) renderRemote();
+      }, 130);
     };
 
-    vid.addEventListener('play', () => pushVid(true));
-    vid.addEventListener('pause', () => pushVid(false));
-    vid.addEventListener('seeked', () => pushVid(!vid.paused));
+    vid.addEventListener('play', () => pushVid(true, false));
+    vid.addEventListener('pause', () => pushVid(false, false));
+    vid.addEventListener('seeked', () => pushVid(!vid.paused, true));
 
     if (STATE.videoState && STATE.videoState.slide === slideIdx) {
       applyVideoStateToDom(STATE.videoState);
@@ -2034,8 +2067,9 @@
       if (!canControl(true)) return;
       const t = Number(sk.dataset.seek);
       const v = document.getElementById('s7-vid');
+      remoteVideoLockUntil = Date.now() + 1400;
       if (v) { v.currentTime = t; v.play().catch(() => {}); }
-      STATE.videoState = { slide: 6, playing: true, time: t, at: Date.now() };
+      STATE.videoState = { slide: 6, playing: true, time: t, at: Date.now(), explicitSeek: true };
       broadcastSync();
       return;
     }
@@ -2118,9 +2152,9 @@
         const act = vidAct.dataset.rmVid;
         const cur = STATE.videoState && STATE.videoState.slide === STATE.idx ? STATE.videoState : { time: 0, at: Date.now(), playing: false };
         const est = cur.playing ? Math.max(0, (cur.time || 0) + (Date.now() - (cur.at || Date.now())) / 1000) : (cur.time || 0);
-        if (act === 'play') STATE.videoState = { slide: STATE.idx, playing: true, time: Math.round(est * 10) / 10, at: Date.now() };
-        else if (act === 'pause') STATE.videoState = { slide: STATE.idx, playing: false, time: Math.round(est * 10) / 10, at: Date.now() };
-        else if (act === 'restart') STATE.videoState = { slide: STATE.idx, playing: true, time: 0, at: Date.now() };
+        if (act === 'play') STATE.videoState = { slide: STATE.idx, playing: true, time: Math.round(est * 10) / 10, at: Date.now(), explicitSeek: false };
+        else if (act === 'pause') STATE.videoState = { slide: STATE.idx, playing: false, time: Math.round(est * 10) / 10, at: Date.now(), explicitSeek: false };
+        else if (act === 'restart') STATE.videoState = { slide: STATE.idx, playing: true, time: 0, at: Date.now(), explicitSeek: true };
         broadcastSync();
         renderRemote();
         return;
@@ -2128,7 +2162,7 @@
 
       const sk = e.target.closest('[data-rm-seek]');
       if (sk) {
-        STATE.videoState = { slide: 6, playing: true, time: Number(sk.dataset.rmSeek), at: Date.now() };
+        STATE.videoState = { slide: 6, playing: true, time: Number(sk.dataset.rmSeek), at: Date.now(), explicitSeek: true };
         broadcastSync();
         renderRemote();
         return;
