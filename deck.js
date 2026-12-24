@@ -1837,15 +1837,22 @@
         </table>
       `;
     } else if (kind === 'qr') {
-      modalEye.textContent = 'АСУУЛТ & ХАРИУЛТ · ЭХ КОД & БАРИМТ';
-      modalTitle.textContent = 'SafeSMS-MN — GitHub Repository';
+      const liveAppUrl = 'https://safesms-mn.onrender.com/';
+      const appQrSvg = window.SafeSMSQR ? window.SafeSMSQR.toSvg(liveAppUrl, 224) : '';
+      modalEye.textContent = 'АСУУЛТ & ХАРИУЛТ · ШУУД ТУРШИХ ПРОГРАММ';
+      modalTitle.textContent = 'SafeSMS-MN — Live Программ турших';
       modalBody.innerHTML = `
         <div style="display:flex; align-items:center; gap:28px; flex-wrap:wrap">
-          <div style="background:#fff; padding:14px; border-radius:16px"><img src="assets/qr-repo.svg" alt="QR" style="width:210px; height:210px; display:block" /></div>
-          <div>
-            <h4 style="font-size:24px; margin-bottom:8px">Анхаарал хандуулсанд баярлалаа!</h4>
-            <p style="font-size:17px; color:#CBD5E1; margin-bottom:14px">Утсаараа QR кодыг уншуулж SafeSMS-MN-ийн эх код, өгөгдлийн аудит болон туршилтын тайлантай танилцана уу.</p>
-            <a href="https://github.com/bayrsaixan/safesms-mn-" target="_blank" rel="noopener" style="font-family:var(--mono); font-size:16px; color:var(--orange)">https://github.com/bayrsaixan/safesms-mn-</a>
+          <div style="background:#fff; padding:14px; border-radius:16px; line-height:0; box-shadow:0 12px 32px rgba(16,185,129,0.2)">${appQrSvg}</div>
+          <div style="flex:1; min-width:280px">
+            <div class="mono-orange" style="color:#34D399; margin-bottom:6px">⚡ УТСААРАА УНШУУЛЖ ШУУД ТУРШААРАЙ</div>
+            <h4 style="font-size:26px; margin-bottom:10px">Анхаарал хандуулсанд баярлалаа!</h4>
+            <p style="font-size:16.5px; color:#CBD5E1; line-height:1.5; margin-bottom:16px">Утсаараа QR кодыг уншуулж SafeSMS-MN программыг шууд нээгээд дурын SMS зурвас бичиж шалгаж үзээрэй.</p>
+            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px">
+              <a href="${liveAppUrl}" target="_blank" rel="noopener" class="sync-btn green" style="text-decoration:none; height:44px; padding:0 20px">🚀 Программ нээх ↗</a>
+              <a href="${liveAppUrl}" target="_blank" rel="noopener" style="font-family:var(--mono); font-size:16px; font-weight:700; color:#34D399">${liveAppUrl}</a>
+            </div>
+            <div style="font-family:var(--mono); font-size:13px; color:#94A3B8">Эх код (GitHub): <a href="https://github.com/bayrsaixan/safesms-mn-" target="_blank" rel="noopener" style="color:var(--orange)">github.com/bayrsaixan/safesms-mn-</a></div>
           </div>
         </div>
       `;
