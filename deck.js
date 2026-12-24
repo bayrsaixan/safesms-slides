@@ -883,7 +883,6 @@
     if (!entry) {
       const dot = document.createElement('div');
       dot.className = 'laser-dot';
-      dot.innerHTML = `<span class="laser-tag"></span>`;
       laserLayer.appendChild(dot);
       entry = { el: dot, fadeTimer: null };
       laserPeers.set(cid, entry);
@@ -891,8 +890,6 @@
     const px = Math.round(Math.max(0, Math.min(1, x)) * 1920);
     const py = Math.round(Math.max(0, Math.min(1, y)) * 1080);
     entry.el.style.transform = `translate3d(${px}px, ${py}px, 0)`;
-    const tag = entry.el.querySelector('.laser-tag');
-    if (tag) tag.textContent = name ? `🎤 ${name}` : '';
     entry.el.classList.add('on');
 
     if (pulse) {
