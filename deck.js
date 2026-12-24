@@ -64,6 +64,8 @@
   let vidPushDebounce = null;
   let toastTimer = null;
   let wakeLockSentinel = null;
+  let lastRenderedSlideId = '';
+  let prevBenchIdx = null;
 
   async function syncWakeLock() {
     const shouldHold =
@@ -113,7 +115,14 @@
     { name: 'Жажидмаа\nБаярсайхан', role: 'Өгөгдөл & NLP инженер', school: 'ШУТИС · МХТС', major: 'Өгөгдлийн ухаан, 2-р курс', img: 'assets/team-5.jpg', color: '#A78BFA' },
   ];
 
-  const BAR_COLORS = ['#64748B', '#94A3B8', '#D4A13E', '#FF4D1A', '#2DD49F'];
+  const BAR_COLORS = ['#64748B', '#94A3B8', '#F59E0B', '#FF4D1A', '#2DD49F'];
+  const BAR_GRADIENTS = [
+    'linear-gradient(90deg, #475569 0%, #64748B 100%)',
+    'linear-gradient(90deg, #64748B 0%, #94A3B8 100%)',
+    'linear-gradient(90deg, #B45309 0%, #F59E0B 100%)',
+    'linear-gradient(90deg, #EA580C 0%, #FF4D1A 100%)',
+    'linear-gradient(90deg, #059669 0%, #10B981 55%, #34D399 100%)',
+  ];
 
   /* ---------- Exact 10 Slides matching SafeSMS-MN_Capstone_Final_v2.pptx 1:1 ---------- */
   const SLIDES = [
@@ -233,7 +242,7 @@
               <div class="ring-gif-box">
                 <img src="assets/ring-orange.gif" alt="" />
                 <div class="ring-inner">
-                  <div class="ring-num" data-count="16906">16,906</div>
+                  <div class="ring-num" data-count="16906" data-decimals="0" data-delay="60" data-dur="1150">0</div>
                   <div class="ring-cap">ЗАЛИЛАХ ХЭРЭГ (35.6%)</div>
                 </div>
               </div>
@@ -244,18 +253,18 @@
               <div class="ring-gif-box">
                 <img src="assets/ring-orange.gif" alt="" />
                 <div class="ring-inner">
-                  <div class="ring-num">89.2%</div>
+                  <div class="ring-num" data-count="89.2" data-decimals="1" data-suffix="%" data-delay="200" data-dur="1150">0.0%</div>
                   <div class="ring-cap">БАНКНЫ ДАНСААР</div>
                 </div>
               </div>
               <p>Дийлэнх нь банкны данс шилжүүлэг<br>Антискам 15.9 тэрбум₮ царцаасан</p>
             </div>
 
-            <div class="pptx-card s4-card rise" style="--i:3" style="cursor:pointer" data-modal="otp-example" title="Дарж жишээ харах">
+            <div class="pptx-card s4-card rise" style="--i:3; cursor:pointer" data-modal="otp-example" title="Дарж жишээ харах">
               <div class="ring-gif-box">
                 <img src="assets/ring-orange.gif" alt="" />
                 <div class="ring-inner">
-                  <div class="ring-num">47.1%</div>
+                  <div class="ring-num" data-count="47.1" data-decimals="1" data-suffix="%" data-delay="340" data-dur="1150">0.0%</div>
                   <div class="ring-cap">ХУУРАМЧ ДОХИО</div>
                 </div>
               </div>
@@ -582,6 +591,19 @@
       render() {
         const stages = window.SAFESMS_BENCHMARKS || [];
         const st = stages[STATE.benchStage] || stages[stages.length - 1];
+        const isStageSwitch = lastRenderedSlideId === 'results' && prevBenchIdx !== null && prevBenchIdx !== STATE.benchStage;
+        const prevSt = isStageSwitch ? (stages[prevBenchIdx] || null) : null;
+
+        const f1From = prevSt ? prevSt.macro_f1 : 0;
+        const scamFrom = prevSt ? prevSt.scam_recall : 0;
+        const scamDec = st.scam_recall === 100 ? 0 : 1;
+        // On fresh slide entry to Stage 4 (0% OTP error), animate dramatic 47.1% -> 0% drop!
+        const otpFrom = prevSt ? prevSt.otp_fpr : (st.otp_fpr === 0 ? 47.1 : 0);
+        const otpDec = st.otp_fpr === 0 ? 1 : 1;
+        const otpFinal = st.otp_fpr === 0 ? '0%' : `${st.otp_fpr}%`;
+        const cyrFrom = prevSt ? prevSt.scripts.cyrillic : 0;
+        const mixFrom = prevSt ? prevSt.scripts.mixed : 0;
+        const latFrom = prevSt ? prevSt.scripts.latin : 0;
 
         return `
           <div class="slide-header rise" style="--i:0; margin-bottom:20px">
@@ -602,7 +624,7 @@
                   <div class="s8-ring-box">
                     <img src="assets/ring-orange.gif" alt="" />
                     <div class="ring-inner">
-                      <div class="s8-ring-num">${st.macro_f1}%</div>
+                      <div class="s8-ring-num" data-from="${f1From}" data-count="${st.macro_f1}" data-decimals="1" data-suffix="%" data-delay="${isStageSwitch ? 0 : 80}" data-dur="${isStageSwitch ? 650 : 1200}">${f1From.toFixed(1)}%</div>
                       <div class="s8-ring-cap">НИЙТ ЧАНАР (F1)</div>
                     </div>
                   </div>
@@ -613,7 +635,7 @@
                   <div class="s8-ring-box">
                     <img src="assets/ring-green.gif" alt="" />
                     <div class="ring-inner">
-                      <div class="s8-ring-num">${st.scam_recall === 100 ? '100%' : st.scam_recall + '%'}</div>
+                      <div class="s8-ring-num" data-from="${scamFrom}" data-count="${st.scam_recall}" data-decimals="${scamDec}" data-suffix="%" data-delay="${isStageSwitch ? 0 : 220}" data-dur="${isStageSwitch ? 650 : 1250}">${scamFrom}%</div>
                       <div class="s8-ring-cap green">ЗАЛИЛАН ИЛРҮҮЛЭЛТ</div>
                     </div>
                   </div>
@@ -624,7 +646,7 @@
                   <div class="s8-ring-box">
                     <img src="assets/${st.otp_fpr > 0 ? 'ring-orange.gif' : 'ring-green.gif'}" alt="" />
                     <div class="ring-inner">
-                      <div class="s8-ring-num">${st.otp_fpr === 0 ? '0%' : st.otp_fpr + '%'}</div>
+                      <div class="s8-ring-num" data-from="${otpFrom}" data-count="${st.otp_fpr}" data-decimals="${otpDec}" data-suffix="%" data-final="${otpFinal}" data-delay="${isStageSwitch ? 0 : 360}" data-dur="${isStageSwitch ? 650 : 1250}">${otpFrom}%</div>
                       <div class="s8-ring-cap ${st.otp_fpr > 0 ? '' : 'green'}">OTP БУРУУ ДОХИО</div>
                     </div>
                   </div>
@@ -642,17 +664,17 @@
                     (s, i) => `
                       <div class="s8-bar-row ${i === STATE.benchStage ? 'selected' : ''}" data-stage="${i}">
                         <span class="s8-bar-lbl">${esc(s.label)}</span>
-                        <div class="s8-bar-track"><div class="s8-bar-fill" style="width:${s.macro_f1}%; background:${BAR_COLORS[i]}"></div></div>
-                        <span class="s8-bar-val" style="color:${BAR_COLORS[i]}">${s.macro_f1}%</span>
+                        <div class="s8-bar-track"><div class="s8-bar-fill ${i === STATE.benchStage ? 'is-active' : ''}" ${isStageSwitch ? '' : `data-bar-target="${s.macro_f1}" data-bar-delay="${160 + i * 150}"`} style="width:${isStageSwitch ? s.macro_f1 : 0}%; background:${BAR_GRADIENTS[i]}; --glow:${BAR_COLORS[i]}"></div></div>
+                        <span class="s8-bar-val" style="color:${BAR_COLORS[i]}" ${isStageSwitch ? '' : `data-count="${s.macro_f1}" data-decimals="1" data-suffix="%" data-delay="${160 + i * 150}" data-dur="1050"`}>${isStageSwitch ? s.macro_f1 + '%' : '0.0%'}</span>
                       </div>
                     `
                   )
                   .join('')}
                 <div class="s8-scripts">
                   <span style="font-size:19px; color:#94A3B8; font-weight:700">Бичгийн төрөл бүрээр:</span>
-                  <span class="s8-sc-pill" style="--c:#34D399">Кирилл: ${st.scripts.cyrillic}%</span>
-                  <span class="s8-sc-pill" style="--c:#FF4D1A">Холимог: ${st.scripts.mixed}%</span>
-                  <span class="s8-sc-pill" style="--c:#60A5FA">Латин: ${st.scripts.latin}%</span>
+                  <span class="s8-sc-pill" style="--c:#34D399" data-prefix="Кирилл: " data-from="${cyrFrom}" data-count="${st.scripts.cyrillic}" data-decimals="1" data-suffix="%" data-delay="${isStageSwitch ? 0 : 760}" data-dur="${isStageSwitch ? 550 : 950}">Кирилл: ${cyrFrom.toFixed(1)}%</span>
+                  <span class="s8-sc-pill" style="--c:#FF4D1A" data-prefix="Холимог: " data-from="${mixFrom}" data-count="${st.scripts.mixed}" data-decimals="1" data-suffix="%" data-delay="${isStageSwitch ? 0 : 880}" data-dur="${isStageSwitch ? 550 : 950}">Холимог: ${mixFrom.toFixed(1)}%</span>
+                  <span class="s8-sc-pill" style="--c:#60A5FA" data-prefix="Латин: " data-from="${latFrom}" data-count="${st.scripts.latin}" data-decimals="1" data-suffix="%" data-delay="${isStageSwitch ? 0 : 1000}" data-dur="${isStageSwitch ? 550 : 950}">Латин: ${latFrom.toFixed(1)}%</span>
                 </div>
               </div>
             </div>
@@ -1856,17 +1878,54 @@
       history.replaceState(null, '', `${location.pathname}${location.search}#${s.id}`);
     }
 
-    // Count-up number animation
+    // Smooth animated counters (integers, percentages, count-up & count-down with stagger)
     stage.querySelectorAll('[data-count]').forEach((el) => {
+      const from = el.dataset.from !== undefined ? Number(el.dataset.from) : 0;
       const target = Number(el.dataset.count);
-      const start = performance.now();
+      const decimals = el.dataset.decimals !== undefined ? Number(el.dataset.decimals) : 0;
+      const prefix = el.dataset.prefix || '';
+      const suffix = el.dataset.suffix || '';
+      const finalText = el.dataset.final || '';
+      const delay = el.dataset.delay !== undefined ? Number(el.dataset.delay) : 0;
+      const dur = el.dataset.dur !== undefined ? Number(el.dataset.dur) : 1050;
+
+      const formatVal = (v) => {
+        if (decimals > 0) return `${prefix}${v.toFixed(decimals)}${suffix}`;
+        return `${prefix}${Math.round(v).toLocaleString('en-US')}${suffix}`;
+      };
+
+      const startAt = performance.now() + delay;
+      el.textContent = formatVal(from);
+
       function tick(now) {
-        const p = Math.min(1, (now - start) / 850);
-        el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3))).toLocaleString('en-US');
+        if (!el.isConnected) return;
+        if (now < startAt) {
+          requestAnimationFrame(tick);
+          return;
+        }
+        const p = Math.min(1, (now - startAt) / dur);
+        const eased = 1 - Math.pow(1 - p, 3);
+        const cur = from + (target - from) * eased;
+        el.textContent = p >= 1 && finalText ? finalText : formatVal(cur);
         if (p < 1) requestAnimationFrame(tick);
       }
       requestAnimationFrame(tick);
     });
+
+    // Staggered growing color bars (0% -> target% left-to-right with color glow!)
+    stage.querySelectorAll('[data-bar-target]').forEach((bar) => {
+      const targetW = Number(bar.dataset.barTarget || 0);
+      const delay = Number(bar.dataset.barDelay || 0);
+      setTimeout(() => {
+        if (!bar.isConnected) return;
+        requestAnimationFrame(() => {
+          bar.style.width = `${targetW}%`;
+        });
+      }, delay);
+    });
+
+    lastRenderedSlideId = s.id;
+    prevBenchIdx = s.id === 'results' ? STATE.benchStage : null;
 
     bindSlideVideo();
 

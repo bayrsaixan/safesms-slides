@@ -836,9 +836,32 @@ h1, h2, h3, h4, p { margin: 0; }
 .s8-bar-row:hover, .s8-bar-row.selected { background: rgba(255, 255, 255, 0.06); }
 .s8-bar-lbl { font-size: 20px; color: #CBD5E1; }
 .s8-bar-row.selected .s8-bar-lbl { color: #FFFFFF; font-weight: 800; }
-.s8-bar-track { height: 22px; border-radius: 999px; background: #1A2233; overflow: hidden; }
-.s8-bar-fill { height: 100%; border-radius: 999px; transition: width 0.8s var(--ease); }
-.s8-bar-val { font-family: var(--mono); font-size: 21px; font-weight: 700; text-align: right; }
+.s8-bar-track { height: 22px; border-radius: 999px; background: #1A2233; overflow: hidden; position: relative; }
+.s8-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  position: relative;
+  overflow: hidden;
+  transition: width 1.05s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.3s ease;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--glow, #34D399) 35%, transparent);
+}
+.s8-bar-fill.is-active {
+  box-shadow: 0 0 18px color-mix(in srgb, var(--glow, #34D399) 65%, transparent);
+}
+.s8-bar-fill.is-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.35) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: barShimmer 2.6s ease-in-out infinite 1.2s;
+}
+@keyframes barShimmer {
+  0% { transform: translateX(-100%); }
+  65%, 100% { transform: translateX(140%); }
+}
+.s8-bar-val { font-family: var(--mono); font-size: 21px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+.ring-num, .s8-ring-num { font-variant-numeric: tabular-nums; }
 
 .s8-scripts {
   display: flex;
