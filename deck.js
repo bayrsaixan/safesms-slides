@@ -24,6 +24,7 @@
     xrayResult: null,
     xrayRunId: 0,
     videoState: null, // { slide, playing, time, at }
+    videoTelemetry: null, // Live status reported by Teacher/Projector screen
     timer: { durationSec: 600, running: false, startedAt: 0, elapsedSec: 0, slideChangedAt: Date.now() },
     remoteMode: false,
     qrTab: 'remote',
@@ -818,6 +819,9 @@
   const remoteShell = document.getElementById('remote-shell');
   const syncToast = document.getElementById('sync-toast');
   const audioUnlockBtn = document.getElementById('audio-unlock');
+  const viewerJoinGate = document.getElementById('viewer-join-gate');
+  const viewerJoinBtn = document.getElementById('viewer-join-btn');
+  const viewerTeamBtn = document.getElementById('viewer-team-btn');
 
   const SYNC = window.SafeSMSSync;
 
@@ -1225,8 +1229,16 @@
       }
     }
 
+    const isViewer = info.active && info.role === 'viewer';
+    const stageVid = stage.querySelector('video');
+    if (stageVid) stageVid.controls = !isViewer;
+
+    if (viewerJoinGate) {
+      const showGate = isViewer && !STATE.remoteMode && !STATE.audioUnlocked;
+      viewerJoinGate.classList.toggle('hidden', !showGate);
+    }
     if (audioUnlockBtn) {
-      const needUnlock = info.active && !STATE.remoteMode && !STATE.audioUnlocked;
+      const needUnlock = info.active && !isViewer && !STATE.remoteMode && !STATE.audioUnlocked;
       audioUnlockBtn.classList.toggle('hidden', !needUnlock);
     }
 
@@ -1262,8 +1274,24 @@
     if (STATE.audioUnlocked) return;
     STATE.audioUnlocked = true;
     if (audioUnlockBtn) audioUnlockBtn.classList.add('hidden');
+    if (viewerJoinGate) viewerJoinGate.classList.add('hidden');
+    // Unlock WebAudio context on Safari/Chrome user gesture
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        const ctx = new AC();
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        setTimeout(() => { try { ctx.close(); } catch (_) {} }, 250);
+      }
+    } catch (_) {}
     const v = stage.querySelector('video');
-    if (v && v.muted) v.muted = false;
+    if (v) {
+      if (v.muted) v.muted = false;
+      if (STATE.videoState && STATE.videoState.playing && STATE.videoState.slide === STATE.idx && v.paused) {
+        applyVideoStateToDom(STATE.videoState, false);
+      }
+      reportLocalVideoTelemetry();
+    }
     stage.querySelectorAll('.vid-unmute-btn').forEach((b) => b.remove());
   }
 
@@ -1493,14 +1521,22 @@
 
         <div class="sync-card hi">
           <div class="mono-orange">БАГИЙН ГИШҮҮН ҮҮ? УДИРДЛАГА АВАХ</div>
-          <p style="font-size:14px; color:#CBD5E1; line-height:1.45">Багийн 4 оронтой PIN кодыг оруулаад энэ төхөөрөмжөөсөө слайд, бичлэг, Live демог шууд удирдаарай.</p>
+          <p style="font-size:14px; color:#CBD5E1; line-height:1.45">Багийн PIN кодоо оруулаад нэрээ сонгоход 1 удаа хадгалагдаж, цаашид шууд удирдлагаар нээгдэнэ.</p>
           <div class="sync-field">
-            <label>БАГИЙН PIN</label>
-            <input id="sy-unlock-pin" class="sync-input" type="password" placeholder="Жишээ: 2026" />
+            <label>НЭРЭЭ СОНГОХ (1 ДАРАЛТ)</label>
+            <div class="ne-chips">
+              ${TEAM_SHORT_NAMES.map((nm) => `<button class="ne-chip ${STATE.draftName === nm ? 'active' : ''}" type="button" data-sy-pickunlock="${esc(nm)}">${esc(nm)}</button>`).join('')}
+            </div>
           </div>
-          <div class="sync-field">
-            <label>ТАНЫ НЭР</label>
-            <input id="sy-unlock-name" class="sync-input" value="${esc(STATE.draftName)}" placeholder="Жишээ: Мягмаржав" />
+          <div class="sync-grid" style="gap:10px">
+            <div class="sync-field">
+              <label>БАГИЙН PIN</label>
+              <input id="sy-unlock-pin" class="sync-input" type="password" placeholder="2026" />
+            </div>
+            <div class="sync-field">
+              <label>ТАНЫ НЭР</label>
+              <input id="sy-unlock-name" class="sync-input" value="${esc(STATE.draftName)}" placeholder="Жишээ: Мягмаржав" />
+            </div>
           </div>
           ${STATE.joinError ? `<div class="sync-err">${esc(STATE.joinError)}</div>` : ''}
           <div class="sync-row">
@@ -1605,57 +1641,132 @@
     if (STATE.remoteMode) renderRemote();
   }
 
-  function applyVideoStateToDom(vState) {
+  function reportLocalVideoTelemetry(waitingFlag = false) {
+    if (!SYNC || !SYNC.active || STATE.remoteMode) return;
+    const vid = stage.querySelector('video');
+    if (!vid) return;
+    const dur = vid.duration && Number.isFinite(vid.duration) ? Math.round(vid.duration * 10) / 10 : (STATE.idx === 0 ? 66.8 : 61.4);
+    const cur = Math.round((vid.currentTime || 0) * 10) / 10;
+    const payload = {
+      slide: STATE.idx,
+      playing: !vid.paused && !vid.ended,
+      waiting: Boolean(waitingFlag) || (vid.readyState < 3 && !vid.paused),
+      currentTime: cur,
+      duration: dur,
+      muted: Boolean(vid.muted),
+      ended: Boolean(vid.ended),
+    };
+    SYNC.publishVideoTelemetry(payload);
+  }
+
+  function buildTelemetryHtml() {
+    const t = STATE.videoTelemetry;
+    const isFresh = t && t.slide === STATE.idx && (Date.now() - (t.rxAt || 0)) < 7500;
+    if (!isFresh) {
+      return `
+        <div id="rm-vid-telemetry" class="rm-vid-telemetry idle">
+          <div class="rm-vt-row"><span>📺 Проектор / Дэлгэц хүлээж байна...</span><span>00:00</span></div>
+          <div class="rm-vt-bar"><div class="rm-vt-fill" style="width:0%"></div></div>
+        </div>
+      `;
+    }
+    const label = t.role === 'viewer' ? '📺 Проектор' : '💻 Слайд дэлгэц';
+    const stIcon = t.ended ? '✅ Дууслаа' : t.waiting ? '⏳ Ачаалж...' : t.playing ? '▶ Тоглож байна' : '⏸ Зогссон';
+    const audioTag = t.muted ? '🔇 Дуу хаалттай' : '🔊 Дуутай';
+    const pct = t.duration > 0 ? Math.max(0, Math.min(100, Math.round((t.currentTime / t.duration) * 100))) : 0;
+    const cls = t.muted && t.playing ? 'muted' : t.playing ? '' : 'idle';
+    return `
+      <div id="rm-vid-telemetry" class="rm-vid-telemetry ${cls}">
+        <div class="rm-vt-row"><span>${label} · ${stIcon}</span><span>${fmtSec(t.currentTime)} / ${fmtSec(t.duration)} · ${audioTag}</span></div>
+        <div class="rm-vt-bar"><div class="rm-vt-fill" style="width:${pct}%"></div></div>
+      </div>
+    `;
+  }
+
+  function updateTelemetryDom() {
+    if (!STATE.remoteMode) return;
+    const el = document.getElementById('rm-vid-telemetry');
+    if (!el) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = buildTelemetryHtml().trim();
+    if (tmp.firstElementChild) el.replaceWith(tmp.firstElementChild);
+  }
+
+  function applyVideoStateToDom(vState, isPulse = false) {
     if (STATE.remoteMode || !vState || vState.slide !== STATE.idx) return;
     const vid = stage.querySelector('video');
     if (!vid) return;
 
-    const elapsed = vState.playing && vState.at ? Math.max(0, (Date.now() - vState.at) / 1000) : 0;
-    const targetTime = Math.max(0, (vState.time || 0) + (elapsed < 120 ? elapsed : 0));
-    const seekThreshold = vState.explicitSeek ? 0.6 : 2.2;
+    const getTargetTime = () => {
+      const elapsed = vState.playing && vState.at ? Math.max(0, (Date.now() - vState.at) / 1000) : 0;
+      const raw = Math.max(0, (vState.time || 0) + (elapsed < 180 ? elapsed : 0));
+      return vid.duration && Number.isFinite(vid.duration) ? Math.min(Math.max(0, vid.duration - 0.1), raw) : raw;
+    };
+
+    const seekThreshold = isPulse ? 0.7 : (vState.explicitSeek ? 0.45 : 0.85);
 
     const syncPlay = () => {
       // Independent 2.2s echo lock prevents co-presenter (Host) browsers from echoing play/seeked back in a ping-pong loop!
       remoteVideoLockUntil = Date.now() + 2200;
+      const targetTime = getTargetTime();
       const curTime = vid.currentTime || 0;
       const drift = Math.abs(curTime - targetTime);
 
       if (vState.playing) {
-        // Already playing within acceptable network buffer tolerance -> do NOT re-seek or stutter!
         if (!vid.paused && drift <= seekThreshold) return;
+        const wasPaused = vid.paused;
         if (drift > seekThreshold) {
           try { vid.currentTime = targetTime; } catch (_) {}
         }
-        const p = vid.play();
-        if (p && typeof p.then === 'function') {
-          p.then(() => {
-            remoteVideoLockUntil = Math.max(remoteVideoLockUntil, Date.now() + 900);
-          }).catch(() => {
-            remoteVideoLockUntil = Math.max(remoteVideoLockUntil, Date.now() + 1400);
-            vid.muted = true;
-            vid.play().catch(() => {});
-            const wrap = vid.parentElement;
-            if (wrap && !wrap.querySelector('.vid-unmute-btn')) {
-              const ub = document.createElement('button');
-              ub.type = 'button';
-              ub.className = 'vid-unmute-btn';
-              ub.textContent = '🔇 Дуу нээх (дарна уу)';
-              ub.addEventListener('click', () => {
-                vid.muted = false;
-                STATE.audioUnlocked = true;
-                if (audioUnlockBtn) audioUnlockBtn.classList.add('hidden');
-                ub.remove();
-              });
-              wrap.appendChild(ub);
+        if (wasPaused) {
+          // One-time buffer catch-up: once frames actually start rendering, snap to fresh live targetTime if buffering caused >0.55s lag!
+          const onStarted = () => {
+            if (STATE.idx !== vState.slide || !STATE.videoState || !STATE.videoState.playing) return;
+            const postBufTarget = getTargetTime();
+            if (Math.abs((vid.currentTime || 0) - postBufTarget) > 0.55) {
+              remoteVideoLockUntil = Math.max(remoteVideoLockUntil, Date.now() + 1400);
+              try { vid.currentTime = postBufTarget; } catch (_) {}
             }
-          });
+            reportLocalVideoTelemetry(false);
+          };
+          vid.addEventListener('playing', onStarted, { once: true });
+
+          const p = vid.play();
+          if (p && typeof p.then === 'function') {
+            p.then(() => {
+              remoteVideoLockUntil = Math.max(remoteVideoLockUntil, Date.now() + 900);
+              reportLocalVideoTelemetry(false);
+            }).catch(() => {
+              remoteVideoLockUntil = Math.max(remoteVideoLockUntil, Date.now() + 1400);
+              vid.muted = true;
+              vid.play().catch(() => {});
+              reportLocalVideoTelemetry(false);
+              const wrap = vid.parentElement;
+              if (wrap && !wrap.querySelector('.vid-unmute-btn')) {
+                const ub = document.createElement('button');
+                ub.type = 'button';
+                ub.className = 'vid-unmute-btn';
+                ub.textContent = '🔇 Дуу нээх (дарна уу)';
+                ub.addEventListener('click', () => {
+                  vid.muted = false;
+                  STATE.audioUnlocked = true;
+                  if (audioUnlockBtn) audioUnlockBtn.classList.add('hidden');
+                  if (viewerJoinGate) viewerJoinGate.classList.add('hidden');
+                  ub.remove();
+                  reportLocalVideoTelemetry(false);
+                });
+                wrap.appendChild(ub);
+              }
+            });
+          }
         }
-      } else {
-        if (vid.paused && drift <= 1.2) return;
-        if (drift > 1.2) {
+      } else if (!isPulse) {
+        if (vid.paused && drift <= 1.0) return;
+        if (drift > 1.0) {
           try { vid.currentTime = targetTime; } catch (_) {}
         }
         vid.pause();
+        reportLocalVideoTelemetry(false);
       }
     };
 
@@ -1667,9 +1778,11 @@
     const vid = stage.querySelector('video');
     if (!vid) return;
     const slideIdx = STATE.idx;
+    const isViewer = Boolean(SYNC && SYNC.active && SYNC.role === 'viewer');
+    vid.controls = !isViewer;
 
-    // Direct user interaction on the video element unlocks immediate manual control
-    const allowManual = () => { remoteVideoLockUntil = 0; };
+    // Direct user interaction on the video element unlocks immediate manual control for Hosts only
+    const allowManual = () => { if (canControl(false)) remoteVideoLockUntil = 0; };
     vid.addEventListener('pointerdown', allowManual);
     vid.addEventListener('keydown', allowManual);
 
@@ -1691,14 +1804,46 @@
       }, 130);
     };
 
-    vid.addEventListener('play', () => pushVid(true, false));
-    vid.addEventListener('pause', () => pushVid(false, false));
-    vid.addEventListener('seeked', () => pushVid(!vid.paused, true));
+    vid.addEventListener('play', () => { pushVid(true, false); reportLocalVideoTelemetry(false); });
+    vid.addEventListener('pause', () => { pushVid(false, false); reportLocalVideoTelemetry(false); });
+    vid.addEventListener('seeked', () => { pushVid(!vid.paused, true); reportLocalVideoTelemetry(false); });
+    vid.addEventListener('waiting', () => reportLocalVideoTelemetry(true));
+    vid.addEventListener('playing', () => reportLocalVideoTelemetry(false));
+    vid.addEventListener('ended', () => reportLocalVideoTelemetry(false));
+    vid.addEventListener('volumechange', () => reportLocalVideoTelemetry(false));
+    vid.addEventListener('loadedmetadata', () => reportLocalVideoTelemetry(false));
 
     if (STATE.videoState && STATE.videoState.slide === slideIdx) {
-      applyVideoStateToDom(STATE.videoState);
+      applyVideoStateToDom(STATE.videoState, false);
+    } else {
+      reportLocalVideoTelemetry(false);
     }
   }
+
+  // Periodic video telemetry (1s) + active controller precision drift pulse (3s)
+  setInterval(() => {
+    if (!SYNC || !SYNC.active) return;
+    if (!STATE.remoteMode && stage.querySelector('video')) {
+      reportLocalVideoTelemetry(false);
+    }
+  }, 1000);
+
+  setInterval(() => {
+    if (!SYNC || !SYNC.active || SYNC.role !== 'host') return;
+    if (SYNC.lastControllerCid !== SYNC.clientId) return;
+    if (!STATE.videoState || !STATE.videoState.playing || STATE.videoState.slide !== STATE.idx) return;
+    const liveVid = !STATE.remoteMode ? stage.querySelector('video') : null;
+    const now = Date.now();
+    let curTime = Math.max(0, (STATE.videoState.time || 0) + (now - (STATE.videoState.at || now)) / 1000);
+    if (liveVid && liveVid.readyState >= 1 && !liveVid.paused) {
+      curTime = liveVid.currentTime || curTime;
+    }
+    SYNC.publishVideoSyncPulse({
+      slide: STATE.idx,
+      playing: true,
+      time: Math.round(curTime * 100) / 100,
+    });
+  }, 3000);
 
   function renderSlide(updateHash = true) {
     const s = SLIDES[STATE.idx];
@@ -1737,6 +1882,7 @@
     if (next === STATE.idx) return;
     STATE.idx = next;
     STATE.videoState = null;
+    STATE.videoTelemetry = null;
     STATE.editingNotes = false;
     STATE.noteError = '';
     if (STATE.timer.running) STATE.timer.slideChangedAt = Date.now();
@@ -1874,6 +2020,7 @@
       slideCtrlHtml = `
         <div class="rm-card">
           <div class="rm-card-title">🎬 01 / БОДИТ ТҮҮХИЙН ВИДЕО УДИРДЛАГА (1:06)</div>
+          ${buildTelemetryHtml()}
           <div class="rm-act-row">
             <button class="rm-act-btn ${isVidPlaying ? 'on' : 'acc'}" type="button" data-rm-vid="play">▶ Тоглуулах</button>
             <button class="rm-act-btn" type="button" data-rm-vid="pause">⏸ Зогсоох</button>
@@ -1925,7 +2072,8 @@
           </div>
           ${
             isVid
-              ? `<div class="rm-act-row">
+              ? `${buildTelemetryHtml()}
+                 <div class="rm-act-row">
                    <button class="rm-act-btn ${isVidPlaying ? 'on' : 'acc'}" type="button" data-rm-vid="play">▶ Play</button>
                    <button class="rm-act-btn" type="button" data-rm-vid="pause">⏸ Pause</button>
                    <button class="rm-act-btn" type="button" data-rm-seek="0">0:00</button>
@@ -2270,6 +2418,15 @@
       return;
     }
 
+    const pickUn = e.target.closest('[data-sy-pickunlock]');
+    if (pickUn) {
+      STATE.draftName = pickUn.dataset.syPickunlock;
+      const inp = document.getElementById('sy-unlock-name');
+      if (inp) inp.value = STATE.draftName;
+      modalBody.querySelectorAll('[data-sy-pickunlock]').forEach((b) => b.classList.toggle('active', b === pickUn));
+      return;
+    }
+
     if (e.target.closest('#sy-start-btn') || e.target.closest('#sy-join-remote')) {
       const wantRemote = Boolean(e.target.closest('#sy-join-remote'));
       const room = SYNC.utils.cleanRoom(document.getElementById('sy-create-room')?.value || '');
@@ -2360,8 +2517,13 @@
   document.getElementById('btn-prev').addEventListener('click', () => go(STATE.idx - 1));
   document.getElementById('btn-next').addEventListener('click', () => go(STATE.idx + 1));
   if (btnLive) btnLive.addEventListener('click', openLiveModal);
+  if (viewerJoinBtn) viewerJoinBtn.addEventListener('click', () => { unlockAudio(); showToast('🔊 Шууд илтгэлд холбогдлоо — дуу нээгдлээ'); });
+  if (viewerTeamBtn) viewerTeamBtn.addEventListener('click', () => { unlockAudio(); openLiveModal(); });
   if (audioUnlockBtn) audioUnlockBtn.addEventListener('click', () => { unlockAudio(); showToast('🔊 Дуутай видео бэлэн боллоо'); });
-  document.addEventListener('pointerdown', unlockAudio, { once: true });
+  document.addEventListener('pointerdown', (e) => {
+    if (viewerJoinGate && viewerJoinGate.contains(e.target)) return;
+    unlockAudio();
+  }, { once: true });
 
   document.getElementById('btn-fs').addEventListener('click', () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
@@ -2445,6 +2607,19 @@
       }
       showToast(`📝 ${row.speaker_name || row.updated_by || 'Баг'} ярих текст шинэчиллээ`);
     });
+    SYNC.on('vstat', (msg) => {
+      if (!msg || typeof msg.slide !== 'number' || msg.slide !== STATE.idx) return;
+      const prev = STATE.videoTelemetry;
+      // Prefer Viewer/Projector telemetry over secondary Host laptop if a Viewer reported within the last 6s
+      if (prev && prev.role === 'viewer' && msg.role !== 'viewer' && (Date.now() - (prev.rxAt || 0)) < 6000) return;
+      STATE.videoTelemetry = Object.assign({}, msg, { rxAt: Date.now() });
+      updateTelemetryDom();
+    });
+    SYNC.on('vsync', (msg) => {
+      if (!msg || typeof msg.slide !== 'number' || msg.slide !== STATE.idx) return;
+      if (STATE.remoteMode) return;
+      applyVideoStateToDom({ slide: msg.slide, playing: Boolean(msg.playing), time: msg.time || 0, at: Date.now(), explicitSeek: false }, true);
+    });
   }
 
   /* ---------- Init ---------- */
@@ -2524,7 +2699,7 @@
       }
       updateSyncBadge();
     } else if (SYNC) {
-      // "Enter Once & Use": auto-rejoin saved room on bare URL open / refresh / browser restart!
+      // 1. "Enter Once & Use": restore saved Host / Phone Remote / Viewer session if present
       const saved = SYNC.loadSession();
       if (saved) {
         STATE.draftRoom = saved.room;
@@ -2545,6 +2720,19 @@
         syncWakeLock();
         updateSyncBadge();
         showToast(`🟢 ${saved.room} · Автоматаар холбогдлоо (${saved.name || 'Гишүүн'})`);
+      } else {
+        // 2. Single Clean Link: anyone opening bare URL auto-joins default SAFESMS room as Read-Only Viewer!
+        const defRoom = SYNC.utils.DEFAULT_ROOM || 'SAFESMS';
+        const defVer = SYNC.utils.computeVerifier(defRoom, '2026');
+        SYNC.connect({
+          room: defRoom,
+          verifier: defVer,
+          role: 'viewer',
+          name: 'Проектор / Үзэгч',
+          persist: false,
+          remoteMode: false,
+        });
+        updateSyncBadge();
       }
     }
   });

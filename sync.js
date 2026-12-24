@@ -533,7 +533,7 @@
     beaconTimer: null,
     helloRetryTimer: null,
     reconnectTimer: null,
-    listeners: { state: [], status: [], peers: [], note: [] },
+    listeners: { state: [], status: [], peers: [], note: [], vstat: [], vsync: [] },
 
     on(event, fn) {
       if (this.listeners[event]) this.listeners[event].push(fn);
@@ -678,6 +678,8 @@
             else if (msg.kind === 'presence') this._ingestPresence(msg.cid, msg.payload);
             else if (msg.kind === 'hello') this._handleHello(msg.cid, msg.payload);
             else if (msg.kind === 'note') this._emit('note', msg.payload);
+            else if (msg.kind === 'vstat') this._emit('vstat', msg.payload);
+            else if (msg.kind === 'vsync') this._emit('vsync', msg.payload);
           };
         } catch (_) {}
       }
@@ -789,6 +791,8 @@
             else if (event === 'hello') this._handleHello(payload.cid, payload);
             else if (event === 'p') this._ingestPresence(payload.cid, payload);
             else if (event === 'note') this._emit('note', payload);
+            else if (event === 'vstat') this._emit('vstat', payload);
+            else if (event === 'vsync') this._emit('vsync', payload);
             else if (event === 'bye' && payload.cid) {
               this.peers.delete(payload.cid);
               this._emit('peers', this.getInfo());
@@ -995,6 +999,33 @@
       }
     },
 
+    publishVideoTelemetry(info) {
+      if (!this.active) return;
+      const msg = Object.assign({}, info, {
+        cid: CLIENT_ID,
+        role: this.role,
+        name: this.name,
+        ts: Date.now(),
+      });
+      if (this.conn && this.conn.connected && this.connKind === 'supabase') {
+        this.conn.broadcast('vstat', msg);
+      }
+      if (this.bc) {
+        try { this.bc.postMessage({ kind: 'vstat', cid: CLIENT_ID, payload: msg }); } catch (_) {}
+      }
+    },
+
+    publishVideoSyncPulse(vSnap) {
+      if (!this.active || this.role !== 'host') return;
+      const msg = Object.assign({}, vSnap, { cid: CLIENT_ID });
+      if (this.conn && this.conn.connected && this.connKind === 'supabase') {
+        this.conn.broadcast('vsync', msg);
+      }
+      if (this.bc) {
+        try { this.bc.postMessage({ kind: 'vsync', cid: CLIENT_ID, payload: msg }); } catch (_) {}
+      }
+    },
+
     unlockHost(pin, name) {
       if (!this.active) return false;
       const expected = computeVerifier(this.room, pin);
@@ -1047,7 +1078,10 @@
       const base = isHttp
         ? `${location.origin}${location.pathname}`
         : 'https://bayrsaixan.github.io/safesms-slides/';
-      const viewerUrl = `${base}?room=${encodeURIComponent(r)}&v=${encodeURIComponent(v)}`;
+      const isDefaultRoom = r === DEFAULT_ROOM && p === '2026';
+      const viewerUrl = isDefaultRoom
+        ? base
+        : `${base}?room=${encodeURIComponent(r)}&v=${encodeURIComponent(v)}`;
       const remoteUrl = `${base}?room=${encodeURIComponent(r)}&pin=${encodeURIComponent(p)}&remote=1`;
       const hostUrl = `${base}?room=${encodeURIComponent(r)}&pin=${encodeURIComponent(p)}&host=1`;
       return { room: r, pin: p, verifier: v, viewerUrl, remoteUrl, hostUrl };
