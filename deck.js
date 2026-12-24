@@ -43,8 +43,8 @@
   const TEAM_SHORT_NAMES = ['Эрдэнэбадрах', 'Мягмаржав', 'Золбаяр', 'Сарантуяа', 'Баярсайхан'];
 
   const SLIDE_TITLES = [
-    'Аюулгүй дамжуулалт · 0 товшилт',
     'Бодит түүх (1:06 видео)',
+    'Аюулгүй дамжуулалт · 0 товшилт',
     'Багийн танилцуулга (5 гишүүн)',
     'Залилан өсөж, хамгаалалт хоцорч байна',
     '4 давхар цэвэр өгөгдлийн суурь',
@@ -56,7 +56,7 @@
   ];
 
   // Per-slide pacing target in seconds (only shown to presenters!)
-  const SLIDE_TARGETS = [30, 70, 30, 60, 60, 60, 70, 60, 40, 40];
+  const SLIDE_TARGETS = [70, 30, 30, 60, 60, 60, 70, 60, 40, 40];
 
   let applyingRemote = false;
   let toastTimer = null;
@@ -115,9 +115,31 @@
   /* ---------- Exact 10 Slides matching SafeSMS-MN_Capstone_Final_v2.pptx 1:1 ---------- */
   const SLIDES = [
     {
+      id: 'story',
+      nav: '01 ТҮҮХ',
+      notes: '1:06 анимейшн видеог эхлээд бүтэн дуутай нь тоглуулан анхаарал татна. Видео дуусмагц тайван шилжилт (Гүүр → Слайд 2 Нүүр): "Хөдөө талын малчнаас хотын оюутан хүртэл — ямар ч утас барьсан, ямар ч апп суулгалгүй аюулгүй байх эрхийг хамгаалах нь SafeSMS-MN-ийн зорилго."',
+      render() {
+        return `
+          <div class="s2-frame rise" style="--i:0">
+            <div class="s2-top-txt">01 / БОДИТ ТҮҮХ (1:06) &nbsp;·&nbsp; МОНГОЛЫН ӨНЦӨГ БУЛАН БҮРТ — АЮУЛГҮЙ ДОХИО</div>
+            <div class="s2-video-wrap">
+              <video controls playsinline preload="metadata" poster="assets/story-poster.jpg">
+                <source src="assets/story-66s.mp4" type="video/mp4" />
+              </video>
+            </div>
+            <div class="s2-bot">
+              <h3>БИДНИЙ ЗОРИЛГО — ЭРСДЭЛЭЭС ӨМНӨ ХАМГААЛАХ</h3>
+              <p>SafeSMS-MN &nbsp;·&nbsp; Бодит амьдралын түүх &nbsp;·&nbsp; Аппгүй &nbsp;·&nbsp; 0 товшилт &nbsp;·&nbsp; Хуулийн зарчимд нийцсэн хамгаалалт</p>
+            </div>
+          </div>
+        `;
+      },
+    },
+
+    {
       id: 'cover',
-      nav: '01 НҮҮР',
-      notes: 'Та бүхэнд энэ өдрийн мэнд хүргэе. Бидний гар утсанд өдөр бүр банк, төрийн байгууллага, хүргэлтийн үйлчилгээний нэрээр олон зурвас ирдэг. Гэвч аль нь жинхэнэ, аль нь залилан болохыг тэр бүр ялгаж танихад амаргүй. Ялангуяа аав, ээж маань сэжигтэй зурвас хүлээн авах яг тэр мөчид бид үргэлж хажууд нь байж чаддаггүй. [2 секунд түр зогсоно.] Тэгвэл технологи өөрөө бидний өмнөөс тэднийг хамгаалж чадвал яах вэ? Энэ асуулт манай багийн Capstone төсөл болох SafeSMS-ийн үндэс болсон юм. Ингээд SafeSMS бидний амьдралд ямар утгатай болохыг 1 минутын богино түүхээр харъя.',
+      nav: '02 НҮҮР',
+      notes: 'Та бүхэнд энэ өдрийн мэнд хүргэе. Бидний гар утсанд өдөр бүр банк, төрийн байгууллага, хүргэлтийн үйлчилгээний нэрээр олон зурвас ирдэг. Гэвч аль нь жинхэнэ, аль нь залилан болохыг тэр бүр ялгаж танихад амаргүй. Ялангуяа аав, ээж маань сэжигтэй зурвас хүлээн авах яг тэр мөчид бид үргэлж хажууд нь байж чаддаггүй. [2 секунд түр зогсоно.] Тэгвэл технологи өөрөө бидний өмнөөс тэднийг хамгаалж чадвал яах вэ? Энэ асуулт манай багийн Capstone төсөл болох SafeSMS-ийн үндэс болсон юм. Ингээд энэхүү шийдлийг хөгжүүлж буй таван гишүүнтэй багаа танилцуулъя.',
       render() {
         return `
           <div class="s1-wrap">
@@ -153,28 +175,6 @@
                 <div class="s1-kpi-val" style="color:#34D399">0 ҮЙЛДЭЛ</div>
                 <div class="s1-kpi-sub">Silent Pass · Хувийн SMS хадгалахгүй</div>
               </div>
-            </div>
-          </div>
-        `;
-      },
-    },
-
-    {
-      id: 'story',
-      nav: '02 ТҮҮХ',
-      notes: '1:06 анимейшн видеог слайд доторх хүрээндээ бүтэн дуутай нь тоглуулна. Видео дуусмагц тайван шилжилт (Гүүр → Слайд 3): "Хөдөө талын малчнаас хотын оюутан хүртэл — ямар ч утас барьсан, ямар ч апп суулгалгүй аюулгүй байх эрхийг хамгаалах нь SafeSMS-MN-ийн зорилго. Ингээд энэхүү шийдлийг хөгжүүлж буй таван гишүүнтэй багаа танилцуулъя."',
-      render() {
-        return `
-          <div class="s2-frame rise" style="--i:0">
-            <div class="s2-top-txt">02 / БОДИТ ТҮҮХ (1:06) &nbsp;·&nbsp; МОНГОЛЫН ӨНЦӨГ БУЛАН БҮРТ — АЮУЛГҮЙ ДОХИО</div>
-            <div class="s2-video-wrap">
-              <video controls playsinline preload="metadata" poster="assets/story-poster.jpg">
-                <source src="assets/story-66s.mp4" type="video/mp4" />
-              </video>
-            </div>
-            <div class="s2-bot">
-              <h3>БИДНИЙ ЗОРИЛГО — ЭРСДЭЛЭЭС ӨМНӨ ХАМГААЛАХ</h3>
-              <p>SafeSMS-MN &nbsp;·&nbsp; Бодит амьдралын түүх &nbsp;·&nbsp; Аппгүй &nbsp;·&nbsp; 0 товшилт &nbsp;·&nbsp; Хуулийн зарчимд нийцсэн хамгаалалт</p>
             </div>
           </div>
         `;
@@ -463,7 +463,7 @@
         const videoHtml = `
           <div class="s7-video-shell rise" style="--i:1">
             <video id="s7-vid" controls playsinline preload="metadata" poster="assets/demo-poster.png">
-              <source src="assets/demo-60s.mp4" type="video/mp4" />
+              <source src="assets/demo-60s.mp4?v=20261224b" type="video/mp4" />
             </video>
           </div>
           <div class="s7-chapters rise" style="--i:2">
@@ -1837,10 +1837,10 @@
     const samples = window.SAFESMS_SAMPLES || [];
 
     let slideCtrlHtml = '';
-    if (STATE.idx === 1) {
+    if (STATE.idx === 0) {
       slideCtrlHtml = `
         <div class="rm-card">
-          <div class="rm-card-title">🎬 02 / БОДИТ ТҮҮХИЙН ВИДЕО УДИРДЛАГА (1:06)</div>
+          <div class="rm-card-title">🎬 01 / БОДИТ ТҮҮХИЙН ВИДЕО УДИРДЛАГА (1:06)</div>
           <div class="rm-act-row">
             <button class="rm-act-btn ${isVidPlaying ? 'on' : 'acc'}" type="button" data-rm-vid="play">▶ Тоглуулах</button>
             <button class="rm-act-btn" type="button" data-rm-vid="pause">⏸ Зогсоох</button>
