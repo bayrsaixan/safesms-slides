@@ -29,7 +29,7 @@
     qrTab: 'remote',
     lastController: '',
     audioUnlocked: false,
-    draftRoom: '',
+    draftRoom: 'SAFESMS',
     draftPin: '2026',
     draftName: '',
     joinError: '',
@@ -60,6 +60,27 @@
 
   let applyingRemote = false;
   let toastTimer = null;
+  let wakeLockSentinel = null;
+
+  async function syncWakeLock() {
+    const shouldHold =
+      document.visibilityState === 'visible' &&
+      (STATE.remoteMode || (window.SafeSMSSync && window.SafeSMSSync.active && window.SafeSMSSync.role === 'host'));
+    if (shouldHold) {
+      if (wakeLockSentinel && !wakeLockSentinel.released) return;
+      if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+        try {
+          wakeLockSentinel = await navigator.wakeLock.request('screen');
+        } catch (_) {}
+      }
+    } else if (wakeLockSentinel) {
+      try { await wakeLockSentinel.release(); } catch (_) {}
+      wakeLockSentinel = null;
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') syncWakeLock();
+  });
 
   function esc(str) {
     return String(str || '')
@@ -845,6 +866,22 @@
 
   function getSyncSnapshot() {
     const syncedModal = STATE.activeModal && STATE.activeModal !== 'live' ? STATE.activeModal : null;
+    const now = Date.now();
+    const t = STATE.timer;
+    const elapsedNowSec = t.running && t.startedAt
+      ? Math.max(0, (now - t.startedAt) / 1000 + (t.elapsedSec || 0))
+      : 0;
+    const slideElapsedNowSec = t.running && t.slideChangedAt
+      ? Math.max(0, (now - t.slideChangedAt) / 1000)
+      : 0;
+    let videoSnap = null;
+    if (STATE.videoState) {
+      videoSnap = Object.assign({}, STATE.videoState, {
+        elapsedSinceAtSec: STATE.videoState.playing && STATE.videoState.at
+          ? Math.max(0, (now - STATE.videoState.at) / 1000)
+          : 0,
+      });
+    }
     return {
       idx: STATE.idx,
       modal: syncedModal,
@@ -857,28 +894,34 @@
       demoRunId: STATE.demoRunId,
       xrayText: STATE.xrayText,
       xrayRunId: STATE.xrayRunId,
-      video: STATE.videoState,
-      timer: STATE.timer,
+      video: videoSnap,
+      timer: {
+        durationSec: 600,
+        running: Boolean(t.running),
+        elapsedNowSec: Math.round(elapsedNowSec * 100) / 100,
+        slideElapsedNowSec: Math.round(slideElapsedNowSec * 100) / 100,
+      },
     };
   }
 
-  /* ---------- Private Presenter-Only Synced Countdown & Pacing Timer ---------- */
-  function fmtSec(sec, signed = false) {
+  /* ---------- Private Presenter-Only Synced 10-Minute Non-Pausable Timer ---------- */
+  const FIXED_TIMER_SEC = 600; // Strict 10:00 minutes
+
+  function fmtSec(sec) {
     const neg = sec < 0;
     const abs = Math.floor(Math.abs(sec));
     const m = Math.floor(abs / 60);
     const s = abs % 60;
     const str = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    if (neg) return `+${str}`;
-    return signed ? str : str;
+    return neg ? `+${str}` : str;
   }
 
   function getTimerMetrics() {
     const t = STATE.timer;
     const now = Date.now();
     const runDelta = t.running && t.startedAt ? Math.max(0, (now - t.startedAt) / 1000) : 0;
-    const elapsedTotalSec = (t.elapsedSec || 0) + runDelta;
-    const remainingSec = (t.durationSec || 600) - elapsedTotalSec;
+    const elapsedTotalSec = t.running ? (t.elapsedSec || 0) + runDelta : 0;
+    const remainingSec = FIXED_TIMER_SEC - elapsedTotalSec;
     const slideElapsedSec = t.running && t.slideChangedAt ? Math.max(0, (now - t.slideChangedAt) / 1000) : 0;
     const slideTargetSec = getSlideNoteInfo(STATE.idx).targetSec;
     const level = remainingSec <= 60 ? 'danger' : remainingSec <= 120 ? 'warn' : 'ok';
@@ -1043,29 +1086,32 @@
     return false;
   }
 
-  function timerToggle() {
+  function timerStart() {
     if (!canControl(false)) return;
-    const t = STATE.timer;
+    // Once started, the 10-minute presentation timer CANNOT be paused mid-run!
+    if (STATE.timer.running) return;
     const now = Date.now();
-    if (t.running) {
-      const delta = t.startedAt ? Math.max(0, (now - t.startedAt) / 1000) : 0;
-      t.elapsedSec = Math.round(((t.elapsedSec || 0) + delta) * 10) / 10;
-      t.running = false;
-      t.startedAt = 0;
-    } else {
-      t.running = true;
-      t.startedAt = now;
-      if (!t.slideChangedAt || t.elapsedSec === 0) t.slideChangedAt = now;
-    }
+    STATE.timer = {
+      durationSec: FIXED_TIMER_SEC,
+      running: true,
+      startedAt: now,
+      elapsedSec: 0,
+      slideChangedAt: now,
+    };
     broadcastSync();
     refreshTimerDom();
-    if (STATE.remoteMode) renderRemote();
+    if (STATE.remoteMode && !STATE.editingNotes) renderRemote();
+    showToast('⏱ 10:00 минутын тоолуур эхэллээ (дунд нь зогсоохгүй)');
   }
 
-  function timerReset() {
+  function timerReset(askConfirm = true) {
     if (!canControl(false)) return;
+    if (STATE.timer.running && askConfirm) {
+      const ok = window.confirm('Анхаар: Явж буй 10 минутын цагийг тэглэж шинээр (10:00) болгох уу?');
+      if (!ok) return;
+    }
     STATE.timer = {
-      durationSec: STATE.timer.durationSec || 600,
+      durationSec: FIXED_TIMER_SEC,
       running: false,
       startedAt: 0,
       elapsedSec: 0,
@@ -1073,23 +1119,14 @@
     };
     broadcastSync();
     refreshTimerDom();
-    if (STATE.remoteMode) renderRemote();
-  }
-
-  function timerSetMinutes(mins) {
-    if (!canControl(false)) return;
-    const sec = Math.max(60, Math.min(3600, Math.round(mins * 60)));
-    STATE.timer.durationSec = sec;
-    if (!STATE.timer.running) STATE.timer.elapsedSec = 0;
-    broadcastSync();
-    refreshTimerDom();
-    if (STATE.remoteMode) renderRemote();
+    if (STATE.remoteMode && !STATE.editingNotes) renderRemote();
   }
 
   function refreshTimerDom() {
     const isPresenter = !SYNC || !SYNC.active || SYNC.role === 'host';
     const m = getTimerMetrics();
     const isOver = m.remainingSec < 0;
+    const isRunning = Boolean(STATE.timer.running);
 
     // 1. Phone Remote Timer Card (update in place without disturbing form inputs!)
     const rmCard = document.getElementById('rm-timer-card');
@@ -1104,16 +1141,23 @@
       const sub = document.getElementById('rm-timer-sub');
       if (sub) {
         sub.textContent = isOver
-          ? '⚠ ХУГАЦАА ХЭТЭРСЭН · ХУРДАН ДҮГНЭНЭ ҮҮ'
-          : STATE.timer.running
-          ? '🔒 Зөвхөн багт харагдана · Гүйж байна'
-          : '🔒 Зөвхөн багт харагдана · Бэлэн';
+          ? '⚠ 10 МИНУТ ДУУССАН · ДҮГНЭНЭ ҮҮ'
+          : isRunning
+          ? '🔒 Багт харагдана · Дунд нь зогсоохгүй'
+          : '🔒 Багт харагдана · 10:00 мин бэлэн';
       }
+
+      const startBtn = document.getElementById('rm-timer-start-btn');
+      const lockBadge = document.getElementById('rm-timer-locked-badge');
+      const resetBtn = document.getElementById('rm-timer-reset-btn');
+      if (startBtn) startBtn.classList.toggle('hidden', isRunning);
+      if (lockBadge) lockBadge.classList.toggle('hidden', !isRunning);
+      if (resetBtn) resetBtn.classList.toggle('hidden', !isRunning);
 
       const sp = document.getElementById('rm-slide-pace');
       if (sp) {
         const overSlide = m.slideElapsedSec > m.slideTargetSec;
-        sp.innerHTML = `<span>Энэ слайд: <strong class="${overSlide ? 'over' : ''}">${fmtSec(m.slideElapsedSec)}</strong> / зорилт ${fmtSec(m.slideTargetSec)}</span><span>Нийт: ${Math.round((STATE.timer.durationSec || 600) / 60)} мин</span>`;
+        sp.innerHTML = `<span>Энэ слайд: <strong class="${overSlide ? 'over' : ''}">${fmtSec(m.slideElapsedSec)}</strong> / зорилт ${fmtSec(m.slideTargetSec)}</span><span>Нийт: 10 мин</span>`;
       }
     }
 
@@ -1128,10 +1172,14 @@
         else if (m.level === 'danger') ntBar.classList.add('danger');
         const ntTxt = document.getElementById('notes-timer-txt');
         if (ntTxt) {
-          ntTxt.textContent = `⏱ ${fmtSec(m.remainingSec)} ${isOver ? '(ХЭТЭРСЭН)' : ''} · Слайд: ${fmtSec(m.slideElapsedSec)}/${fmtSec(m.slideTargetSec)}`;
+          ntTxt.textContent = `⏱ ${fmtSec(m.remainingSec)} / 10:00 ${isOver ? '(ХЭТЭРСЭН)' : ''} · Слайд: ${fmtSec(m.slideElapsedSec)}/${fmtSec(m.slideTargetSec)}`;
         }
-        const ntBtn = document.getElementById('notes-timer-toggle');
-        if (ntBtn) ntBtn.textContent = STATE.timer.running ? '⏸ Зогсоох' : '▶ Эхлүүлэх';
+        const ntStart = document.getElementById('notes-timer-start');
+        const ntLocked = document.getElementById('notes-timer-locked');
+        const ntReset = document.getElementById('notes-timer-reset');
+        if (ntStart) ntStart.classList.toggle('hidden', isRunning);
+        if (ntLocked) ntLocked.classList.toggle('hidden', !isRunning);
+        if (ntReset) ntReset.classList.toggle('hidden', !isRunning);
       }
     }
   }
@@ -1212,6 +1260,10 @@
     document.documentElement.classList.toggle('remote-mode', STATE.remoteMode);
     document.body.classList.toggle('remote-mode', STATE.remoteMode);
     if (remoteShell) remoteShell.classList.toggle('hidden', !STATE.remoteMode);
+    if (SYNC && SYNC.active) {
+      SYNC.saveSession({ remoteMode: STATE.remoteMode });
+    }
+    syncWakeLock();
     if (STATE.remoteMode) {
       const v = stage.querySelector('video');
       if (v) { try { v.pause(); } catch (_) {} }
@@ -1277,11 +1329,11 @@
   function openLiveModal() {
     STATE.activeModal = 'live';
     STATE.joinError = '';
-    if (!STATE.draftRoom) STATE.draftRoom = SYNC.utils.randomRoomCode();
+    if (!STATE.draftRoom) STATE.draftRoom = (SYNC && SYNC.utils && SYNC.utils.DEFAULT_ROOM) || 'SAFESMS';
     if (!STATE.draftName) {
       try { STATE.draftName = localStorage.getItem('safesms_sync_name') || ''; } catch (_) {}
     }
-    modalEye.textContent = 'LIVE SYNC · 5 ГИШҮҮНИЙ ХАМТЫН УДИРДЛАГА';
+    modalEye.textContent = 'LIVE SYNC · 1 УДАА НЭВТЭРЧ БАЙНГЫН ХОЛБОГДОХ';
     modalTitle.textContent = 'Бүгд нэг дэлгэц харж, ээлжлэн удирдах';
     renderLiveModalBody();
     modal.classList.remove('hidden');
@@ -1290,50 +1342,54 @@
   function renderLiveModalBody() {
     const info = SYNC.getInfo();
     if (!info.active) {
+      const roomVal = STATE.draftRoom || 'SAFESMS';
+      const pinVal = STATE.draftPin || '2026';
       modalBody.innerHTML = `
         <div class="sync-grid">
           <div class="sync-card hi">
-            <div class="mono-orange">1. ШИНЭ ШУУД ӨРӨӨ ҮҮСГЭХ (ПРОЕКТОР / БАГИЙН АХЛАГЧ)</div>
-            <p style="font-size:14px; color:#CBD5E1; line-height:1.5">Багийн 5 гишүүн утас эсвэл лаптопоосоо удирдаж, харин проектор ба үзэгчид бүгд яг ижил слайд, бичлэг, Live SMS туршилтыг зэрэг харна.</p>
+            <div class="mono-orange">1. БАГИЙН УДИРДЛАГА (1 УДАА НЭВТРЭХ — САНАГДАНА)</div>
+            <p style="font-size:13.5px; color:#CBD5E1; line-height:1.45">Утас болон компьютер дээрээ <strong>нэг л удаа</strong> нэвтрэхэд автоматаар хадгалагдана. Дараа нь линкийг нээмэгц шууд энэ өрөөндөө холбогдоно.</p>
             <div class="sync-field">
-              <label>ӨРӨӨНИЙ КОД</label>
-              <input id="sy-create-room" class="sync-input" value="${esc(STATE.draftRoom)}" placeholder="SMS-4829" />
+              <label>НЭРЭЭ СОНГОХ (1 ДАРАЛТ)</label>
+              <div class="ne-chips">
+                ${TEAM_SHORT_NAMES.map((nm) => `<button class="ne-chip ${STATE.draftName === nm ? 'active' : ''}" type="button" data-sy-pickname="${esc(nm)}">${esc(nm)}</button>`).join('')}
+              </div>
             </div>
             <div class="sync-grid" style="gap:10px">
               <div class="sync-field">
-                <label>БАГИЙН НУУЦ PIN (4+ ТЭМДЭГТ)</label>
-                <input id="sy-create-pin" class="sync-input" value="${esc(STATE.draftPin)}" placeholder="2026" />
+                <label>ӨРӨӨНИЙ КОД</label>
+                <input id="sy-create-room" class="sync-input" value="${esc(roomVal)}" placeholder="SAFESMS" />
               </div>
               <div class="sync-field">
-                <label>ТАНЫ НЭР (БАГИЙН ГИШҮҮН)</label>
-                <input id="sy-create-name" class="sync-input" value="${esc(STATE.draftName)}" placeholder="Жишээ: Баярсайхан" />
+                <label>БАГИЙН PIN</label>
+                <input id="sy-create-pin" class="sync-input" value="${esc(pinVal)}" placeholder="2026" />
               </div>
             </div>
+            <div class="sync-field">
+              <label>ТАНЫ НЭР</label>
+              <input id="sy-create-name" class="sync-input" value="${esc(STATE.draftName)}" placeholder="Жишээ: Баярсайхан" />
+            </div>
             ${STATE.joinError ? `<div class="sync-err">${esc(STATE.joinError)}</div>` : ''}
-            <button id="sy-start-btn" class="sync-btn primary" type="button">📡 Шууд өрөө эхлүүлэх</button>
+            <div class="sync-row">
+              <button id="sy-start-btn" class="sync-btn primary" style="flex:1" type="button">💻 Компьютер (Слайд + Удирдлага)</button>
+              <button id="sy-join-remote" class="sync-btn green" style="flex:1" type="button">📱 Утасны удирдлага + Notes</button>
+            </div>
           </div>
 
           <div class="sync-card">
-            <div class="mono-orange" style="color:#34D399">2. БАЙГАА ӨРӨӨНД ИЛТГЭГЧЭЭР НЭГДЭХ</div>
-            <p style="font-size:14px; color:#CBD5E1; line-height:1.5">Багийн гишүүн чинь аль хэдийн өрөө нээсэн бол өрөөний код болон багийн PIN-ийг оруулаад шууд удирдлагад нэгдэнэ үү.</p>
-            <div class="sync-field">
-              <label>ӨРӨӨНИЙ КОД</label>
-              <input id="sy-join-room" class="sync-input" value="" placeholder="Жишээ: SMS-4829" />
-            </div>
+            <div class="mono-orange" style="color:#38BDF8">2. ПРОЕКТОР · АНГИЙН ДЭЛГЭЦ · ҮЗЭГЧ (ЗӨВХӨН ХАРАХ)</div>
+            <p style="font-size:13.5px; color:#CBD5E1; line-height:1.45">Илтгэл гаргах проекторын компьютер эсвэл шүүгч/үзэгчийн дэлгэц дээр дарж холбоно (10 минутын цаг харагдахгүй, зөвхөн слайд дагана).</p>
             <div class="sync-grid" style="gap:10px">
               <div class="sync-field">
-                <label>БАГИЙН PIN</label>
-                <input id="sy-join-pin" class="sync-input" value="2026" placeholder="2026" />
+                <label>ӨРӨӨНИЙ КОД</label>
+                <input id="sy-viewer-room" class="sync-input" value="${esc(roomVal)}" placeholder="SAFESMS" />
               </div>
               <div class="sync-field">
-                <label>ТАНЫ НЭР</label>
-                <input id="sy-join-name" class="sync-input" value="${esc(STATE.draftName)}" placeholder="Жишээ: Сарантуяа" />
+                <label>ӨРӨӨНИЙ PIN (ШАЛГАХ)</label>
+                <input id="sy-viewer-pin" class="sync-input" value="${esc(pinVal)}" placeholder="2026" />
               </div>
             </div>
-            <div class="sync-row">
-              <button id="sy-join-host" class="sync-btn green" style="flex:1" type="button">💻 Слайд + Удирдлага</button>
-              <button id="sy-join-remote" class="sync-btn" style="flex:1" type="button">📱 Утасны удирдлага</button>
-            </div>
+            <button id="sy-join-viewer" class="sync-btn" type="button">📺 Проектор / Үзэгч горимоор холбох</button>
           </div>
         </div>
       `;
@@ -1688,9 +1744,49 @@
       if (typeof msg.xrayText === 'string') STATE.xrayText = msg.xrayText;
       if (typeof msg.xrayRunId === 'number') STATE.xrayRunId = msg.xrayRunId;
       if (msg.timer && typeof msg.timer === 'object') {
-        STATE.timer = Object.assign({}, STATE.timer, msg.timer);
+        const localNow = Date.now();
+        if (msg.timer.running) {
+          const el = typeof msg.timer.elapsedNowSec === 'number'
+            ? msg.timer.elapsedNowSec
+            : (msg.timer.startedAt ? Math.max(0, (localNow - msg.timer.startedAt) / 1000) : 0);
+          const slEl = typeof msg.timer.slideElapsedNowSec === 'number'
+            ? msg.timer.slideElapsedNowSec
+            : 0;
+          const candidateStart = localNow - el * 1000;
+          const candidateSlideStart = localNow - slEl * 1000;
+          const keepLocalStart = STATE.timer.running && STATE.timer.startedAt && Math.abs(candidateStart - STATE.timer.startedAt) < 850;
+          const keepLocalSlide =
+            STATE.timer.running &&
+            STATE.idx === prevIdx &&
+            STATE.timer.slideChangedAt &&
+            Math.abs(candidateSlideStart - STATE.timer.slideChangedAt) < 850;
+          STATE.timer = {
+            durationSec: FIXED_TIMER_SEC,
+            running: true,
+            startedAt: keepLocalStart ? STATE.timer.startedAt : candidateStart,
+            elapsedSec: 0,
+            slideChangedAt: keepLocalSlide ? STATE.timer.slideChangedAt : candidateSlideStart,
+          };
+        } else {
+          STATE.timer = {
+            durationSec: FIXED_TIMER_SEC,
+            running: false,
+            startedAt: 0,
+            elapsedSec: 0,
+            slideChangedAt: localNow,
+          };
+        }
       }
-      STATE.videoState = msg.video || null;
+      if (msg.video && typeof msg.video === 'object') {
+        const localNow = Date.now();
+        const vCopy = Object.assign({}, msg.video);
+        if (typeof vCopy.elapsedSinceAtSec === 'number') {
+          vCopy.at = localNow - vCopy.elapsedSinceAtSec * 1000;
+        }
+        STATE.videoState = vCopy;
+      } else {
+        STATE.videoState = null;
+      }
 
       const needsSlideRender =
         STATE.idx !== prevIdx ||
@@ -1725,7 +1821,7 @@
         showToast(`🎤 ${msg.by} → ${SLIDES[STATE.idx].nav}`, 2000);
       }
       refreshTimerDom();
-      if (STATE.remoteMode) renderRemote();
+      if (STATE.remoteMode && (!STATE.editingNotes || STATE.idx !== prevIdx)) renderRemote();
     } finally {
       applyingRemote = false;
     }
@@ -1843,9 +1939,9 @@
     }
 
     const tm = getTimerMetrics();
-    const curMins = Math.round((STATE.timer.durationSec || 600) / 60);
     const overSlide = tm.slideElapsedSec > tm.slideTargetSec;
     const ni = getSlideNoteInfo(STATE.idx);
+    const isRunning = Boolean(STATE.timer.running);
 
     remoteShell.innerHTML = `
       <div class="rm-top">
@@ -1863,19 +1959,17 @@
         <div class="rm-timer-top">
           <div>
             <div id="rm-timer-digits" class="rm-timer-digits">${fmtSec(tm.remainingSec)}</div>
-            <div id="rm-timer-sub" class="rm-timer-sub">${tm.remainingSec < 0 ? '⚠ ХУГАЦАА ХЭТЭРСЭН · ХУРДАН ДҮГНЭНЭ ҮҮ' : STATE.timer.running ? '🔒 Зөвхөн багт харагдана · Гүйж байна' : '🔒 Зөвхөн багт харагдана · Бэлэн'}</div>
+            <div id="rm-timer-sub" class="rm-timer-sub">${tm.remainingSec < 0 ? '⚠ 10 МИНУТ ДУУССАН · ДҮГНЭНЭ ҮҮ' : isRunning ? '🔒 Багт харагдана · Дунд нь зогсоохгүй' : '🔒 Багт харагдана · 10:00 мин бэлэн'}</div>
           </div>
-          <div style="display:flex; gap:6px; flex-shrink:0">
-            <button class="rm-act-btn ${STATE.timer.running ? 'acc' : 'on'}" style="min-height:38px; padding:0 12px; white-space:nowrap" type="button" data-rm-timer="toggle">${STATE.timer.running ? '⏸ Зогсоох' : '▶ Эхлүүлэх'}</button>
-            <button class="rm-act-btn" style="min-height:38px; padding:0 10px; white-space:nowrap" type="button" data-rm-timer="reset" title="Цаг тэглэх">↺</button>
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0">
+            <button id="rm-timer-start-btn" class="rm-act-btn on ${isRunning ? 'hidden' : ''}" style="min-height:40px; padding:0 14px; white-space:nowrap" type="button" data-rm-timer="start">▶ 10:00 Эхлүүлэх</button>
+            <span id="rm-timer-locked-badge" class="rm-timer-locked ${isRunning ? '' : 'hidden'}">🔒 Явж байна</span>
+            <button id="rm-timer-reset-btn" class="rm-act-btn ${isRunning ? '' : 'hidden'}" style="min-height:38px; padding:0 10px; white-space:nowrap" type="button" data-rm-timer="reset" title="Шинээр 10:00 болгох">↺</button>
           </div>
-        </div>
-        <div class="rm-timer-presets">
-          ${[5, 7, 10, 12, 15].map((min) => `<button class="rm-preset-btn ${curMins === min ? 'active' : ''}" type="button" data-rm-mins="${min}">${min} мин</button>`).join('')}
         </div>
         <div id="rm-slide-pace" class="rm-timer-pace">
           <span>Энэ слайд: <strong class="${overSlide ? 'over' : ''}">${fmtSec(tm.slideElapsedSec)}</strong> / зорилт ${fmtSec(tm.slideTargetSec)}</span>
-          <span>Нийт: ${curMins} мин</span>
+          <span>Нийт: 10 мин</span>
         </div>
       </div>
 
@@ -2009,11 +2103,9 @@
 
       const tmAct = e.target.closest('[data-rm-timer]');
       if (tmAct) {
-        if (tmAct.dataset.rmTimer === 'toggle') return timerToggle();
-        if (tmAct.dataset.rmTimer === 'reset') return timerReset();
+        if (tmAct.dataset.rmTimer === 'start') return timerStart();
+        if (tmAct.dataset.rmTimer === 'reset') return timerReset(true);
       }
-      const tmMin = e.target.closest('[data-rm-mins]');
-      if (tmMin) return timerSetMinutes(Number(tmMin.dataset.rmMins));
 
       const step = e.target.closest('[data-rm-step]');
       if (step) return go(STATE.idx + Number(step.dataset.rmStep));
@@ -2135,7 +2227,17 @@
       return renderLiveModalBody();
     }
 
-    if (e.target.closest('#sy-start-btn')) {
+    const pickNm = e.target.closest('[data-sy-pickname]');
+    if (pickNm) {
+      STATE.draftName = pickNm.dataset.syPickname;
+      const inp = document.getElementById('sy-create-name');
+      if (inp) inp.value = STATE.draftName;
+      modalBody.querySelectorAll('[data-sy-pickname]').forEach((b) => b.classList.toggle('active', b === pickNm));
+      return;
+    }
+
+    if (e.target.closest('#sy-start-btn') || e.target.closest('#sy-join-remote')) {
+      const wantRemote = Boolean(e.target.closest('#sy-join-remote'));
       const room = SYNC.utils.cleanRoom(document.getElementById('sy-create-room')?.value || '');
       const pin = SYNC.utils.cleanPin(document.getElementById('sy-create-pin')?.value || '');
       const name = (document.getElementById('sy-create-name')?.value || '').trim() || 'Илтгэгч';
@@ -2148,29 +2250,8 @@
       STATE.draftName = name;
       STATE.joinError = '';
       try { localStorage.setItem('safesms_sync_name', name); } catch (_) {}
-      SYNC.connect({ room, pin, role: 'host', name });
-      broadcastSync();
-      updateSyncBadge();
-      renderLiveModalBody();
-      showToast(`📡 Өрөө ${room} эхэллээ`);
-      return;
-    }
-
-    if (e.target.closest('#sy-join-host') || e.target.closest('#sy-join-remote')) {
-      const wantRemote = Boolean(e.target.closest('#sy-join-remote'));
-      const room = SYNC.utils.cleanRoom(document.getElementById('sy-join-room')?.value || '');
-      const pin = SYNC.utils.cleanPin(document.getElementById('sy-join-pin')?.value || '');
-      const name = (document.getElementById('sy-join-name')?.value || '').trim() || 'Илтгэгч';
-      if (room.length < 3 || pin.length < 4) {
-        STATE.joinError = 'Өрөөний код болон багийн PIN-ийг оруулна уу.';
-        return renderLiveModalBody();
-      }
-      STATE.draftRoom = room;
-      STATE.draftPin = pin;
-      STATE.draftName = name;
-      STATE.joinError = '';
-      try { localStorage.setItem('safesms_sync_name', name); } catch (_) {}
-      SYNC.connect({ room, pin, role: 'host', name });
+      SYNC.connect({ room, pin, role: 'host', name, remoteMode: wantRemote });
+      syncWakeLock();
       updateSyncBadge();
       if (wantRemote) {
         closeModal(false);
@@ -2178,7 +2259,24 @@
       } else {
         renderLiveModalBody();
       }
-      showToast(`🎤 ${room} өрөөнд нэгдлээ`);
+      showToast(`🟢 ${room} · Хадгалагдлаа (${name})`);
+      return;
+    }
+
+    if (e.target.closest('#sy-join-viewer')) {
+      const room = SYNC.utils.cleanRoom(document.getElementById('sy-viewer-room')?.value || '');
+      const pin = SYNC.utils.cleanPin(document.getElementById('sy-viewer-pin')?.value || '2026');
+      if (room.length < 3 || pin.length < 4) {
+        STATE.joinError = 'Өрөөний код болон PIN оруулна уу.';
+        return renderLiveModalBody();
+      }
+      const verifier = SYNC.utils.computeVerifier(room, pin);
+      STATE.draftRoom = room;
+      STATE.joinError = '';
+      SYNC.connect({ room, verifier, role: 'viewer', name: 'Проектор / Үзэгч', remoteMode: false });
+      updateSyncBadge();
+      closeModal(false);
+      showToast(`📺 ${room} · Проектор/Үзэгч горим хадгалагдлаа`);
       return;
     }
 
@@ -2211,11 +2309,15 @@
     }
 
     if (e.target.closest('#sy-disconnect')) {
-      SYNC.disconnect();
+      SYNC.disconnect(false);
       if (STATE.remoteMode) setRemoteMode(false);
+      syncWakeLock();
+      if (location.search) {
+        history.replaceState(null, '', `${location.pathname}${location.hash}`);
+      }
       updateSyncBadge();
       if (STATE.activeModal === 'live') renderLiveModalBody();
-      showToast('Шууд холболт салсан');
+      showToast('Шууд холболт салж, хадгалсан төлөв ариллаа');
       return;
     }
   });
@@ -2260,10 +2362,10 @@
       const bar = document.createElement('div');
       bar.id = 'notes-timer-bar';
       bar.className = 'notes-timer-bar hidden';
-      bar.innerHTML = `<span id="notes-timer-txt">⏱ 10:00</span><div style="display:flex; gap:6px"><button id="notes-timer-toggle" class="notes-timer-btn" type="button">▶ Эхлүүлэх</button><button id="notes-timer-reset" class="notes-timer-btn" type="button">↺</button></div>`;
+      bar.innerHTML = `<span id="notes-timer-txt">⏱ 10:00 / 10:00</span><div style="display:flex; align-items:center; gap:6px"><button id="notes-timer-start" class="notes-timer-btn" type="button">▶ 10:00 Эхлүүлэх</button><span id="notes-timer-locked" class="notes-timer-locked hidden">🔒 Явж байна</span><button id="notes-timer-reset" class="notes-timer-btn hidden" type="button" title="Шинээр 10:00 болгох">↺</button></div>`;
       notesDrawer.insertBefore(bar, notesBody);
-      bar.querySelector('#notes-timer-toggle').addEventListener('click', timerToggle);
-      bar.querySelector('#notes-timer-reset').addEventListener('click', timerReset);
+      bar.querySelector('#notes-timer-start').addEventListener('click', timerStart);
+      bar.querySelector('#notes-timer-reset').addEventListener('click', () => timerReset(true));
     }
     notesBody.addEventListener('click', (e) => { handleNoteEditorAction(notesBody, e); });
   }
@@ -2355,15 +2457,61 @@
     if (SYNC && qRoom) {
       if (qPin) {
         const myName = STATE.draftName || 'Багийн гишүүн';
-        SYNC.connect({ room: qRoom, pin: qPin, role: 'host', name: myName, broker: qBroker });
         const autoMobile = qRemote || (!qHost && window.innerWidth <= 820);
+        SYNC.connect({ room: qRoom, pin: qPin, role: 'host', name: myName, broker: qBroker, remoteMode: autoMobile });
         if (autoMobile) setRemoteMode(true);
-        showToast(`🎤 ${SYNC.room} · Удирдлага холбогдож байна...`);
+        // Clean PIN out of the visible URL bar after persisting session to localStorage
+        const cleanQs = new URLSearchParams();
+        cleanQs.set('room', SYNC.room);
+        if (autoMobile) cleanQs.set('remote', '1');
+        history.replaceState(null, '', `${location.pathname}?${cleanQs.toString()}${location.hash}`);
+        syncWakeLock();
+        showToast(`🎤 ${SYNC.room} · Удирдлага хадгалагдаж холбогдлоо`);
       } else if (qVer) {
-        SYNC.connect({ room: qRoom, verifier: qVer, role: 'viewer', name: 'Үзэгч', broker: qBroker });
-        showToast(`📺 ${SYNC.room} · Шууд дамжуулалт холбогдож байна...`);
+        SYNC.connect({ room: qRoom, verifier: qVer, role: 'viewer', name: 'Үзэгч', broker: qBroker, remoteMode: false });
+        showToast(`📺 ${SYNC.room} · Шууд дамжуулалт холбогдлоо`);
+      } else {
+        // URL had ?room=SAFESMS&remote=1 (after PIN was cleaned from URL) — restore from saved session!
+        const saved = SYNC.loadSession();
+        if (saved && saved.room === SYNC.utils.cleanRoom(qRoom)) {
+          const useRemote = qRemote || saved.remoteMode;
+          SYNC.connect({
+            room: saved.room,
+            pin: saved.pin,
+            verifier: saved.verifier,
+            role: saved.role,
+            name: saved.name || STATE.draftName,
+            broker: qBroker || saved.broker,
+            remoteMode: useRemote,
+          });
+          if (saved.role === 'host' && useRemote) setRemoteMode(true);
+          syncWakeLock();
+        }
       }
       updateSyncBadge();
+    } else if (SYNC) {
+      // "Enter Once & Use": auto-rejoin saved room on bare URL open / refresh / browser restart!
+      const saved = SYNC.loadSession();
+      if (saved) {
+        STATE.draftRoom = saved.room;
+        if (saved.pin) STATE.draftPin = saved.pin;
+        if (saved.name && saved.role === 'host') STATE.draftName = saved.name;
+        SYNC.connect({
+          room: saved.room,
+          pin: saved.pin,
+          verifier: saved.verifier,
+          role: saved.role,
+          name: saved.name || STATE.draftName,
+          broker: saved.broker,
+          remoteMode: saved.remoteMode,
+        });
+        if (saved.role === 'host' && saved.remoteMode) {
+          setRemoteMode(true);
+        }
+        syncWakeLock();
+        updateSyncBadge();
+        showToast(`🟢 ${saved.room} · Автоматаар холбогдлоо (${saved.name || 'Гишүүн'})`);
+      }
     }
   });
 })();

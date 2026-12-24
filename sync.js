@@ -85,8 +85,11 @@
     return sha256Hex(`safesms-sync-v1:${cleanRoom(room)}:${cleanPin(pin)}`).slice(0, 12);
   }
 
+  const DEFAULT_ROOM = 'SAFESMS';
+  const SESSION_KEY = 'safesms_live_session_v2';
+
   function randomRoomCode() {
-    return `SMS-${Math.floor(1000 + Math.random() * 9000)}`;
+    return DEFAULT_ROOM;
   }
 
   /* ---------- Transport 1: Pure-JS Supabase Realtime (Phoenix Channels WSS Port 443) ---------- */
@@ -98,6 +101,7 @@
       this.onConnect = opts.onConnect || (() => {});
       this.onEvent = opts.onEvent || (() => {});
       this.onPresenceSync = opts.onPresenceSync || (() => {});
+      this.onPresenceLeave = opts.onPresenceLeave || (() => {});
       this.onClose = opts.onClose || (() => {});
       this.ws = null;
       this.connected = false;
@@ -105,7 +109,10 @@
       this.ref = 1;
       this.joinRef = null;
       this.hbTimer = null;
+      this.hbAckTimer = null;
       this.connectTimer = null;
+      this.rejoinTimer = null;
+      this.lastRxAt = 0;
       this.presenceState = {};
     }
 
@@ -126,33 +133,31 @@
 
       this.ws.onopen = () => {
         if (this.closed) return;
-        this.joinRef = String(this.ref++);
-        this._send({
-          topic: this.channelTopic,
-          event: 'phx_join',
-          payload: {
-            config: {
-              broadcast: { self: false, ack: false },
-              presence: { key: this.clientId },
-            },
-          },
-          ref: this.joinRef,
-        });
+        this.lastRxAt = Date.now();
+        this._sendJoin();
+        // Send Phoenix heartbeat every 15s with strict ACK watchdog to detect half-open mobile sockets
         this.hbTimer = setInterval(() => {
-          this._send({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(this.ref++) });
-        }, 25000);
+          this.sendHeartbeatNow(5500);
+        }, 15000);
       };
 
       this.ws.onmessage = (ev) => {
         if (this.closed || typeof ev.data !== 'string') return;
+        this.lastRxAt = Date.now();
+        if (this.hbAckTimer) {
+          clearTimeout(this.hbAckTimer);
+          this.hbAckTimer = null;
+        }
+
         let msg;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
 
         if (msg.event === 'phx_reply' && msg.ref === this.joinRef) {
           clearTimeout(this.connectTimer);
           if (msg.payload && msg.payload.status === 'ok') {
+            const wasConnected = this.connected;
             this.connected = true;
-            this.onConnect();
+            if (!wasConnected) this.onConnect();
           } else {
             this.close(true);
           }
@@ -161,16 +166,55 @@
 
         if (msg.topic !== this.channelTopic) return;
 
+        if (msg.event === 'phx_error' || msg.event === 'phx_close') {
+          if (!this.closed) {
+            this.connected = false;
+            clearTimeout(this.rejoinTimer);
+            this.rejoinTimer = setTimeout(() => {
+              if (this.closed) return;
+              if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+                this._sendJoin();
+              } else {
+                this.close(true);
+              }
+            }, 400);
+          }
+          return;
+        }
+
         if (msg.event === 'broadcast' && msg.payload) {
           this.onEvent(msg.payload.event, msg.payload.payload);
         } else if (msg.event === 'presence_state' && msg.payload) {
           this.presenceState = msg.payload || {};
           this.onPresenceSync(this.presenceState);
         } else if (msg.event === 'presence_diff' && msg.payload) {
+          // Exact Phoenix Presence.syncDiff: apply leaves by phx_ref BEFORE joins so re-tracks never delete active peers!
           const joins = msg.payload.joins || {};
           const leaves = msg.payload.leaves || {};
-          for (const k of Object.keys(joins)) this.presenceState[k] = joins[k];
-          for (const k of Object.keys(leaves)) delete this.presenceState[k];
+          const fullyLeft = [];
+          for (const [k, leaveEntry] of Object.entries(leaves)) {
+            const cur = this.presenceState[k];
+            if (!cur || !Array.isArray(cur.metas)) continue;
+            const leaveRefs = new Set(((leaveEntry && leaveEntry.metas) || []).map((m) => m.phx_ref));
+            cur.metas = cur.metas.filter((m) => !leaveRefs.has(m.phx_ref));
+            if (cur.metas.length === 0 && !joins[k]) {
+              delete this.presenceState[k];
+              fullyLeft.push(k);
+            }
+          }
+          for (const [k, joinEntry] of Object.entries(joins)) {
+            const incoming = (joinEntry && Array.isArray(joinEntry.metas)) ? joinEntry.metas : [];
+            const cur = this.presenceState[k];
+            if (!cur || !Array.isArray(cur.metas)) {
+              this.presenceState[k] = { metas: incoming.slice() };
+            } else {
+              const existingRefs = new Set(cur.metas.map((m) => m.phx_ref));
+              for (const m of incoming) {
+                if (!existingRefs.has(m.phx_ref)) cur.metas.push(m);
+              }
+            }
+          }
+          for (const k of fullyLeft) this.onPresenceLeave(k);
           this.onPresenceSync(this.presenceState);
         }
       };
@@ -188,9 +232,43 @@
       };
     }
 
+    _sendJoin() {
+      this.joinRef = String(this.ref++);
+      this._send({
+        topic: this.channelTopic,
+        event: 'phx_join',
+        payload: {
+          config: {
+            broadcast: { self: false, ack: false },
+            presence: { key: this.clientId },
+          },
+        },
+        ref: this.joinRef,
+      });
+    }
+
+    sendHeartbeatNow(ackTimeoutMs = 4500) {
+      if (this.closed) return;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.close(true);
+        return;
+      }
+      this._send({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(this.ref++) });
+      if (!this.hbAckTimer) {
+        this.hbAckTimer = setTimeout(() => {
+          this.hbAckTimer = null;
+          if (!this.closed) this.close(true);
+        }, ackTimeoutMs);
+      }
+    }
+
     _send(obj) {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify(obj));
+        try {
+          this.ws.send(JSON.stringify(obj));
+        } catch (_) {
+          this.close(true);
+        }
       }
     }
 
@@ -217,8 +295,12 @@
     _cleanupTimers() {
       clearTimeout(this.connectTimer);
       clearInterval(this.hbTimer);
+      clearTimeout(this.hbAckTimer);
+      clearTimeout(this.rejoinTimer);
       this.connectTimer = null;
       this.hbTimer = null;
+      this.hbAckTimer = null;
+      this.rejoinTimer = null;
     }
 
     close(triggerCallback = false) {
@@ -431,17 +513,25 @@
     pin: '',
     role: 'viewer',
     name: '',
+    brokerParam: '',
     transportIdx: 0,
+    retryCount: 0,
     brokerName: '',
     clientId: CLIENT_ID,
     conn: null,
     connKind: '',
     bc: null,
     peers: new Map(),
-    lastSeq: 0,
+    lamport: 0,
+    hasState: false,
+    lastLocalActionAt: 0,
+    lastControllerCid: '',
+    seenActIds: new Set(),
     lastState: null,
     stateProvider: null,
     heartbeatTimer: null,
+    beaconTimer: null,
+    helloRetryTimer: null,
     reconnectTimer: null,
     listeners: { state: [], status: [], peers: [], note: [] },
 
@@ -451,6 +541,56 @@
 
     setStateProvider(fn) {
       this.stateProvider = fn;
+    },
+
+    /* ---------- Persistent "Enter Once" Session Storage ---------- */
+    saveSession(extra = {}) {
+      if (!this.active || !this.room || !this.verifier) return;
+      const prev = this.loadSession() || {};
+      const sess = {
+        room: this.room,
+        pin: this.role === 'host' ? this.pin : '',
+        verifier: this.verifier,
+        role: this.role,
+        name: this.name,
+        broker: this.brokerParam || '',
+        remoteMode: typeof extra.remoteMode === 'boolean' ? extra.remoteMode : Boolean(prev.remoteMode),
+        savedAt: Date.now(),
+      };
+      try {
+        localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+        if (this.name && this.role === 'host') {
+          localStorage.setItem('safesms_sync_name', this.name);
+        }
+      } catch (_) {}
+    },
+
+    loadSession() {
+      try {
+        const raw = localStorage.getItem(SESSION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.room) return null;
+        const room = cleanRoom(parsed.room);
+        const pin = cleanPin(parsed.pin || '');
+        const verifier = parsed.verifier ? String(parsed.verifier).trim() : (pin ? computeVerifier(room, pin) : '');
+        if (!room || !verifier) return null;
+        return {
+          room,
+          pin,
+          verifier,
+          role: parsed.role === 'host' && pin ? 'host' : 'viewer',
+          name: String(parsed.name || '').trim().slice(0, 24),
+          broker: String(parsed.broker || ''),
+          remoteMode: Boolean(parsed.remoteMode),
+        };
+      } catch (_) {
+        return null;
+      }
+    },
+
+    clearSession() {
+      try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
     },
 
     _emit(event, data) {
@@ -477,7 +617,7 @@
       const hosts = [];
       let viewerCount = 0;
       for (const [cid, p] of this.peers.entries()) {
-        if (now - (p.ts || 0) > 95000 && this.connKind !== 'supabase') {
+        if (cid !== CLIENT_ID && now - (p.ts || 0) > 75000 && this.connKind !== 'supabase') {
           this.peers.delete(cid);
           continue;
         }
@@ -501,7 +641,7 @@
 
     connect(opts) {
       this.disconnect(true);
-      const room = cleanRoom(opts.room);
+      const room = cleanRoom(opts.room || DEFAULT_ROOM);
       const pin = cleanPin(opts.pin || '');
       const verifier = opts.verifier ? String(opts.verifier).trim() : computeVerifier(room, pin);
       if (!room || !verifier) return false;
@@ -512,10 +652,21 @@
       this.verifier = verifier;
       this.role = opts.role === 'host' ? 'host' : 'viewer';
       this.name = String(opts.name || '').trim().slice(0, 24) || (this.role === 'host' ? 'Илтгэгч' : 'Үзэгч');
-      this.transportIdx = opts.broker === 'emqx' ? 1 : opts.broker === 'hivemq' ? 2 : 0;
-      this.lastSeq = 0;
+      this.brokerParam = String(opts.broker || '');
+      // Lock all devices to Supabase Realtime (idx 0) unless explicitly pinned via ?broker=emqx|hivemq
+      // NEVER rotate transports on temporary disconnects — prevents Split-Brain across phones & laptops!
+      this.transportIdx = this.brokerParam === 'emqx' ? 1 : this.brokerParam === 'hivemq' ? 2 : 0;
+      this.retryCount = 0;
+      this.lamport = 0;
+      this.hasState = false;
+      this.lastControllerCid = '';
+      this.seenActIds.clear();
       this.peers.clear();
       this.peers.set(CLIENT_ID, { name: this.name, role: this.role, ts: Date.now() });
+
+      if (opts.persist !== false) {
+        this.saveSession({ remoteMode: opts.remoteMode });
+      }
 
       if (typeof BroadcastChannel !== 'undefined') {
         try {
@@ -535,11 +686,70 @@
       this._openTransport();
 
       this.heartbeatTimer = setInterval(() => {
-        if (this.active) this._publishPresence();
+        if (!this.active) return;
+        this._publishPresence();
         this._emit('peers', this.getInfo());
-      }, 28000);
+      }, 22000);
+
+      // Self-healing periodic state beacon from the most recent active presenter
+      this.beaconTimer = setInterval(() => {
+        if (!this.active || !this.conn || !this.conn.connected) return;
+        if (this.role === 'host' && this.lastControllerCid === CLIENT_ID && this.stateProvider) {
+          this._broadcastReplySnapshot();
+        } else if (!this.hasState) {
+          this._publishHello();
+        }
+      }, 10000);
 
       return true;
+    },
+
+    checkHealth(reason = 'wake') {
+      if (!this.active) return;
+      const now = Date.now();
+      if (!this.conn) {
+        clearTimeout(this.reconnectTimer);
+        this.retryCount = 0;
+        this._openTransport();
+        return;
+      }
+      const wsDead = this.conn.ws && this.conn.ws.readyState !== WebSocket.OPEN && this.conn.ws.readyState !== WebSocket.CONNECTING;
+      const staleMs = this.conn.lastRxAt ? now - this.conn.lastRxAt : 0;
+      if (wsDead || (!this.conn.connected && staleMs > 6500) || (this.connKind === 'supabase' && staleMs > 28000)) {
+        const old = this.conn;
+        this.conn = null;
+        old.close(false);
+        this.retryCount = 0;
+        this._setStatus('reconnecting');
+        this._openTransport();
+        return;
+      }
+      if (this.conn.connected) {
+        if (this.connKind === 'supabase' && typeof this.conn.sendHeartbeatNow === 'function') {
+          this.conn.sendHeartbeatNow(reason === 'interact' ? 4000 : 2800);
+        }
+        if (reason !== 'interact' || staleMs > 12000) {
+          this._publishPresence();
+          this._publishHello();
+        }
+      }
+    },
+
+    _scheduleReconnect() {
+      if (!this.active) return;
+      clearTimeout(this.reconnectTimer);
+      // Stay pinned to primary transport (Supabase 443) so all devices reconnect to the exact same room server!
+      if (this.brokerParam === 'emqx' || this.brokerParam === 'hivemq') {
+        this.transportIdx = this.brokerParam === 'emqx' ? 1 : 2;
+      } else {
+        this.transportIdx = 0;
+      }
+      const delays = [400, 900, 1800, 3000];
+      const baseDelay = delays[Math.min(this.retryCount, delays.length - 1)];
+      this.retryCount++;
+      const jitter = Math.floor(Math.random() * 250);
+      this._setStatus('reconnecting');
+      this.reconnectTimer = setTimeout(() => this._openTransport(), baseDelay + jitter);
     },
 
     _openTransport() {
@@ -555,15 +765,23 @@
           clientId: CLIENT_ID,
           onConnect: () => {
             if (!this.active || this.conn !== sb) return;
+            this.retryCount = 0;
             this._setStatus('connected');
             sb.trackPresence({ name: this.name, role: this.role, ts: Date.now() });
             setTimeout(() => {
               if (!this.active || this.conn !== sb || !sb.connected) return;
+              this._publishPresence(false);
               this._publishHello();
-              if (this.role === 'host' && this.lastState && this.lastState.cid === CLIENT_ID) {
-                sb.broadcast('state', this.lastState);
+              if (this.role === 'host' && this.lastControllerCid === CLIENT_ID && this.stateProvider) {
+                this._broadcastReplySnapshot();
               }
-            }, 120);
+            }, 100);
+            clearTimeout(this.helloRetryTimer);
+            this.helloRetryTimer = setTimeout(() => {
+              if (this.active && this.conn === sb && sb.connected && !this.hasState) {
+                this._publishHello();
+              }
+            }, 1600);
           },
           onEvent: (event, payload) => {
             if (!this.active || this.conn !== sb || !payload) return;
@@ -578,23 +796,24 @@
           },
           onPresenceSync: (stateMap) => {
             if (!this.active || this.conn !== sb) return;
-            const next = new Map();
-            next.set(CLIENT_ID, { name: this.name, role: this.role, ts: Date.now() });
+            this.peers.set(CLIENT_ID, { name: this.name, role: this.role, ts: Date.now() });
             for (const [cid, entry] of Object.entries(stateMap || {})) {
               const metas = entry && Array.isArray(entry.metas) ? entry.metas : [];
               if (!metas.length) continue;
               const m = metas[metas.length - 1];
-              next.set(cid, { name: m.name || 'Гишүүн', role: m.role || 'viewer', ts: Date.now() });
+              this.peers.set(cid, { name: m.name || 'Гишүүн', role: m.role || 'viewer', ts: Date.now() });
             }
-            this.peers = next;
+            this._emit('peers', this.getInfo());
+          },
+          onPresenceLeave: (cid) => {
+            if (!this.active || this.conn !== sb || !cid || cid === CLIENT_ID) return;
+            this.peers.delete(cid);
             this._emit('peers', this.getInfo());
           },
           onClose: () => {
             if (!this.active || this.conn !== sb) return;
             this.conn = null;
-            this.transportIdx = (this.transportIdx + 1) % TRANSPORTS.length;
-            this._setStatus('reconnecting');
-            this.reconnectTimer = setTimeout(() => this._openTransport(), 1500);
+            this._scheduleReconnect();
           },
         });
         this.conn = sb;
@@ -602,7 +821,7 @@
         return;
       }
 
-      // Fallback MQTT WSS
+      // Optional explicit fallback MQTT WSS (only when ?broker=emqx or ?broker=hivemq)
       const base = this._baseTopic();
       const mq = new MiniMqtt(tr.url, {
         clientId: `safesms_${CLIENT_ID}_${Math.floor(Math.random() * 999)}`,
@@ -611,14 +830,15 @@
         keepAlive: 25,
         onConnect: () => {
           if (!this.active || this.conn !== mq) return;
+          this.retryCount = 0;
           this._setStatus('connected');
           mq.subscribe([`${base}/state`, `${base}/p/+`, `${base}/hello`]);
           setTimeout(() => {
             if (!this.active || this.conn !== mq || !mq.connected) return;
             this._publishPresence();
             this._publishHello();
-            if (this.role === 'host' && this.lastState && this.lastState.cid === CLIENT_ID) {
-              mq.publish(`${base}/state`, JSON.stringify(this.lastState), false);
+            if (this.role === 'host' && this.lastControllerCid === CLIENT_ID && this.stateProvider) {
+              this._broadcastReplySnapshot();
             }
           }, 120);
         },
@@ -643,9 +863,7 @@
         onClose: () => {
           if (!this.active || this.conn !== mq) return;
           this.conn = null;
-          this.transportIdx = (this.transportIdx + 1) % TRANSPORTS.length;
-          this._setStatus('reconnecting');
-          this.reconnectTimer = setTimeout(() => this._openTransport(), 1800);
+          this._scheduleReconnect();
         },
       });
       this.conn = mq;
@@ -663,39 +881,45 @@
       }
     },
 
+    _broadcastReplySnapshot() {
+      if (!this.stateProvider) return;
+      const freshSnap = this.stateProvider();
+      if (!freshSnap) return;
+      const reply = Object.assign({}, freshSnap, {
+        v: 2,
+        isReply: true,
+        lamport: this.lamport,
+        cid: CLIENT_ID,
+        by: (this.lastState && this.lastState.by) || this.name,
+      });
+      if (this.conn && this.conn.connected) {
+        if (this.connKind === 'supabase') this.conn.broadcast('state', reply);
+        else this.conn.publish(`${this._baseTopic()}/state`, JSON.stringify(reply), false);
+      }
+      if (this.bc) {
+        try { this.bc.postMessage({ kind: 'state', cid: CLIENT_ID, payload: reply }); } catch (_) {}
+      }
+    },
+
     _handleHello(cid, h) {
       if (!cid || cid === CLIENT_ID) return;
       this._ingestPresence(cid, h);
       this._publishPresence();
-      if (this.role === 'host') {
-        const snap = this.lastState || (this.stateProvider ? Object.assign({}, this.stateProvider(), {
-          v: 1,
-          seq: Math.max(Date.now(), this.lastSeq + 1),
-          cid: CLIENT_ID,
-          by: this.name,
-        }) : null);
-        if (snap) {
-          const reply = Object.assign({}, snap, {
-            seq: Math.max(snap.seq || 0, this.lastSeq || Date.now()),
-            cid: CLIENT_ID,
-          });
-          if (this.conn && this.conn.connected) {
-            if (this.connKind === 'supabase') this.conn.broadcast('state', reply);
-            else this.conn.publish(`${this._baseTopic()}/state`, JSON.stringify(reply), false);
-          }
-          if (this.bc) {
-            try { this.bc.postMessage({ kind: 'state', cid: CLIENT_ID, payload: reply }); } catch (_) {}
-          }
-        }
+      if (this.role === 'host' && (this.hasState || this.lastControllerCid === CLIENT_ID || this.lamport > 0 || this.stateProvider)) {
+        const delay = this.lastControllerCid === CLIENT_ID ? 30 : 90 + Math.floor(Math.random() * 140);
+        setTimeout(() => {
+          if (!this.active) return;
+          this._broadcastReplySnapshot();
+        }, delay);
       }
     },
 
-    _publishPresence() {
+    _publishPresence(retrack = false) {
       const p = { cid: CLIENT_ID, name: this.name, role: this.role, ts: Date.now() };
       this.peers.set(CLIENT_ID, p);
       if (this.conn && this.conn.connected) {
         if (this.connKind === 'supabase') {
-          this.conn.trackPresence({ name: this.name, role: this.role, ts: Date.now() });
+          if (retrack) this.conn.trackPresence({ name: this.name, role: this.role, ts: Date.now() });
           this.conn.broadcast('p', p);
         } else {
           this.conn.publish(`${this._baseTopic()}/p/${CLIENT_ID}`, JSON.stringify(p), false);
@@ -715,23 +939,53 @@
     _ingestState(obj) {
       if (!obj || typeof obj !== 'object') return;
       if (obj.cid === CLIENT_ID) return;
-      if (obj.seq && obj.seq <= this.lastSeq) return;
-      if (obj.seq) this.lastSeq = obj.seq;
+
+      // Clock-skew-proof ordering:
+      // 1. Live user actions (!obj.isReply) are ALWAYS accepted (deduped by actId) even if system clocks differ!
+      // 2. Catch-up replies/beacons (obj.isReply) are accepted when we lack state or incoming lamport >= ours
+      //    (unless this device performed a live user action in the last 1.8s).
+      if (obj.actId) {
+        if (this.seenActIds.has(obj.actId)) return;
+        this.seenActIds.add(obj.actId);
+        if (this.seenActIds.size > 300) {
+          const first = this.seenActIds.values().next().value;
+          this.seenActIds.delete(first);
+        }
+      }
+
+      const inLamport = typeof obj.lamport === 'number' ? obj.lamport : 0;
+      if (obj.isReply) {
+        if (Date.now() - this.lastLocalActionAt < 1800) return;
+        if (this.hasState && inLamport <= this.lamport) return;
+      }
+
+      this.lamport = Math.max(this.lamport, inLamport);
+      this.hasState = true;
+      if (!obj.isReply) this.lastControllerCid = obj.cid;
       this.lastState = obj;
       this._emit('state', obj);
     },
 
     publishState(snapshot) {
       if (!this.active || this.role !== 'host') return;
-      const seq = Math.max(Date.now(), this.lastSeq + 1);
-      this.lastSeq = seq;
+      this.lamport += 1;
+      this.hasState = true;
+      this.lastLocalActionAt = Date.now();
+      this.lastControllerCid = CLIENT_ID;
+      const actId = `${CLIENT_ID}_${this.lamport}_${Math.random().toString(36).slice(2, 6)}`;
+      this.seenActIds.add(actId);
       const msg = Object.assign({}, snapshot, {
-        v: 1,
-        seq,
+        v: 2,
+        isReply: false,
+        lamport: this.lamport,
+        actId,
         cid: CLIENT_ID,
         by: this.name,
       });
       this.lastState = msg;
+      if (!this.conn || !this.conn.connected) {
+        this.checkHealth('publish');
+      }
       if (this.conn && this.conn.connected) {
         if (this.connKind === 'supabase') this.conn.broadcast('state', msg);
         else this.conn.publish(`${this._baseTopic()}/state`, JSON.stringify(msg), false);
@@ -748,7 +1002,8 @@
       this.pin = cleanPin(pin);
       this.role = 'host';
       if (name && name.trim()) this.name = name.trim().slice(0, 24);
-      this._publishPresence();
+      this.saveSession();
+      this._publishPresence(true);
       this._setStatus(this.status);
       this._emit('peers', this.getInfo());
       return true;
@@ -756,8 +1011,12 @@
 
     disconnect(silent = false) {
       clearInterval(this.heartbeatTimer);
+      clearInterval(this.beaconTimer);
+      clearTimeout(this.helloRetryTimer);
       clearTimeout(this.reconnectTimer);
       this.heartbeatTimer = null;
+      this.beaconTimer = null;
+      this.helloRetryTimer = null;
       this.reconnectTimer = null;
       if (this.conn) {
         if (this.conn.connected && this.room && this.verifier) {
@@ -774,7 +1033,10 @@
       this.active = false;
       this.status = 'offline';
       this.peers.clear();
-      if (!silent) this._setStatus('offline');
+      if (!silent) {
+        this.clearSession();
+        this._setStatus('offline');
+      }
     },
 
     buildLinks(room, pin) {
@@ -861,10 +1123,31 @@
       }
     },
 
-    utils: { cleanRoom, cleanPin, computeVerifier, randomRoomCode, sha256Hex },
+    utils: { cleanRoom, cleanPin, computeVerifier, randomRoomCode, sha256Hex, DEFAULT_ROOM },
   };
 
+  // Instant wakeup & network recovery listeners for mobile Safari/Chrome & laptops
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') SYNC.checkHealth('visibility');
+  });
+  window.addEventListener('pageshow', () => SYNC.checkHealth('pageshow'));
+  window.addEventListener('online', () => SYNC.checkHealth('online'));
+  window.addEventListener('focus', () => SYNC.checkHealth('focus'));
+
+  let lastInteractCheck = 0;
+  const onUserWake = () => {
+    if (!SYNC.active) return;
+    const now = Date.now();
+    if (now - lastInteractCheck > 6000) {
+      lastInteractCheck = now;
+      SYNC.checkHealth('interact');
+    }
+  };
+  window.addEventListener('pointerdown', onUserWake, { passive: true });
+  window.addEventListener('keydown', onUserWake, { passive: true });
+
   window.addEventListener('beforeunload', () => {
+    // Silent socket teardown only — preserves saved localStorage session for instant auto-rejoin!
     if (SYNC.active) SYNC.disconnect(true);
   });
 
