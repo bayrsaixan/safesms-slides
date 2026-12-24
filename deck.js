@@ -27,6 +27,8 @@
     videoTelemetry: null, // Live status reported by Teacher/Projector screen
     timer: { durationSec: 600, running: false, startedAt: 0, elapsedSec: 0, slideChangedAt: Date.now() },
     remoteMode: false,
+    laserOn: false,
+    remoteLaserOpen: false,
     qrTab: 'remote',
     lastController: '',
     audioUnlocked: false,
@@ -851,6 +853,8 @@
   const modalTitle = document.getElementById('modal-title');
   const modalBody = document.getElementById('modal-body');
   const btnLive = document.getElementById('btn-live');
+  const btnLaser = document.getElementById('btn-laser');
+  const laserLayer = document.getElementById('laser-layer');
   const liveBtnTxt = document.getElementById('live-btn-txt');
   const remoteShell = document.getElementById('remote-shell');
   const syncToast = document.getElementById('sync-toast');
@@ -860,6 +864,163 @@
   const viewerTeamBtn = document.getElementById('viewer-team-btn');
 
   const SYNC = window.SafeSMSSync;
+
+  /* ---------- Real-Time Synced Laser Pointer (Laptop + Phone Mini-Slide Pad) ---------- */
+  const laserPeers = new Map(); // cid -> { el, fadeTimer }
+  let lastPtrSentAt = 0;
+  let phoneLaserOffTimer = null;
+
+  function renderLaserDot(cid, x, y, name, on, pulse) {
+    if (!laserLayer) return;
+    let entry = laserPeers.get(cid);
+    if (!on) {
+      if (entry) {
+        clearTimeout(entry.fadeTimer);
+        entry.el.classList.remove('on');
+      }
+      return;
+    }
+    if (!entry) {
+      const dot = document.createElement('div');
+      dot.className = 'laser-dot';
+      dot.innerHTML = `<span class="laser-tag"></span>`;
+      laserLayer.appendChild(dot);
+      entry = { el: dot, fadeTimer: null };
+      laserPeers.set(cid, entry);
+    }
+    const px = Math.round(Math.max(0, Math.min(1, x)) * 1920);
+    const py = Math.round(Math.max(0, Math.min(1, y)) * 1080);
+    entry.el.style.transform = `translate3d(${px}px, ${py}px, 0)`;
+    const tag = entry.el.querySelector('.laser-tag');
+    if (tag) tag.textContent = name ? `🎤 ${name}` : '';
+    entry.el.classList.add('on');
+
+    if (pulse) {
+      const rip = document.createElement('div');
+      rip.className = 'laser-ripple';
+      rip.style.setProperty('--lx', `${px}px`);
+      rip.style.setProperty('--ly', `${py}px`);
+      laserLayer.appendChild(rip);
+      setTimeout(() => rip.remove(), 620);
+    }
+
+    clearTimeout(entry.fadeTimer);
+    entry.fadeTimer = setTimeout(() => {
+      entry.el.classList.remove('on');
+    }, 2400);
+  }
+
+  function clearAllLasers() {
+    for (const entry of laserPeers.values()) {
+      clearTimeout(entry.fadeTimer);
+      entry.el.classList.remove('on');
+    }
+  }
+
+  function toggleDesktopLaser(force) {
+    if (!canControl(true)) return;
+    STATE.laserOn = typeof force === 'boolean' ? force : !STATE.laserOn;
+    document.body.classList.toggle('laser-active', STATE.laserOn);
+    if (btnLaser) btnLaser.classList.toggle('is-on', STATE.laserOn);
+    if (!STATE.laserOn) {
+      renderLaserDot('local', 0, 0, '', false, false);
+      if (SYNC) SYNC.publishPointer({ x: 0, y: 0, on: false, pulse: false });
+      showToast('Лазер заагч унтарлаа', 1400);
+    } else {
+      showToast('🔴 Лазер заагч аслаа — хулганаар слайд дээр заана уу (P)', 2200);
+    }
+  }
+
+  function hydrateRemoteLaserMini() {
+    if (!STATE.remoteMode || !STATE.remoteLaserOpen) return;
+    const pad = document.getElementById('rm-laser-pad');
+    const mini = document.getElementById('rm-laser-mini');
+    if (!pad || !mini) return;
+
+    mini.innerHTML = '';
+    const bg = document.getElementById('pptx-bg');
+    const nav = document.getElementById('pptx-nav');
+    if (bg) mini.appendChild(bg.cloneNode(true));
+    if (nav) {
+      const navC = nav.cloneNode(true);
+      navC.removeAttribute('id');
+      mini.appendChild(navC);
+    }
+    const stC = stage.cloneNode(true);
+    stC.removeAttribute('id');
+    // Replace any video in the miniature preview with its static poster image (zero extra bandwidth!)
+    stC.querySelectorAll('video').forEach((v) => {
+      const img = document.createElement('img');
+      img.src = v.getAttribute('poster') || 'assets/demo-poster.png';
+      img.style.width = '100%';
+      img.style.height = '100%';
+      img.style.objectFit = 'cover';
+      img.style.display = 'block';
+      v.replaceWith(img);
+    });
+    stC.querySelectorAll('.rise').forEach((el) => {
+      el.style.opacity = '1';
+      el.style.animation = 'none';
+      el.style.transform = 'none';
+    });
+    stC.querySelectorAll('[data-bar-target]').forEach((b) => {
+      b.style.transition = 'none';
+      b.style.width = `${b.dataset.barTarget}%`;
+    });
+    mini.appendChild(stC);
+
+    const applyScale = () => {
+      const w = pad.clientWidth || 340;
+      mini.style.transform = `scale(${w / 1920})`;
+    };
+    applyScale();
+    requestAnimationFrame(applyScale);
+
+    // Bind touch/pointer dragging on the miniature slide pad
+    let dragging = false;
+    const sendPadPos = (e, pulse) => {
+      const rect = pad.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const pdot = document.getElementById('rm-laser-pdot');
+      if (pdot) {
+        pdot.classList.remove('hidden');
+        pdot.style.left = `${x * 100}%`;
+        pdot.style.top = `${y * 100}%`;
+      }
+      clearTimeout(phoneLaserOffTimer);
+      const now = Date.now();
+      if (pulse || now - lastPtrSentAt >= 45) {
+        lastPtrSentAt = now;
+        if (SYNC) SYNC.publishPointer({ x, y, on: true, pulse });
+      }
+    };
+
+    pad.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      dragging = true;
+      try { pad.setPointerCapture(e.pointerId); } catch (_) {}
+      sendPadPos(e, true);
+    });
+    pad.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      e.preventDefault();
+      sendPadPos(e, false);
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      clearTimeout(phoneLaserOffTimer);
+      phoneLaserOffTimer = setTimeout(() => {
+        const pdot = document.getElementById('rm-laser-pdot');
+        if (pdot) pdot.classList.add('hidden');
+        if (SYNC) SYNC.publishPointer({ x: 0, y: 0, on: false, pulse: false });
+      }, 1200);
+    };
+    pad.addEventListener('pointerup', endDrag);
+    pad.addEventListener('pointercancel', endDrag);
+  }
 
   function showToast(msg, ms = 2400) {
     if (!syncToast) return;
@@ -1986,6 +2147,7 @@
     STATE.videoTelemetry = null;
     STATE.editingNotes = false;
     STATE.noteError = '';
+    clearAllLasers();
     if (STATE.timer.running) STATE.timer.slideChangedAt = Date.now();
     if (STATE.activeModal && STATE.activeModal !== 'live') {
       STATE.activeModal = null;
@@ -2075,7 +2237,10 @@
         STATE.demoPhone !== prevDemoPhone;
 
       if (needsSlideRender) {
-        if (STATE.idx !== prevIdx) STATE.demoResult = null;
+        if (STATE.idx !== prevIdx) {
+          STATE.demoResult = null;
+          clearAllLasers();
+        }
         renderSlide(true);
       }
 
@@ -2242,10 +2407,27 @@
           <span id="rm-top-status-txt">${esc(info.room || 'OFFLINE')} · ${info.totalPeers} холбогдсон</span>
         </div>
         <div class="rm-top-btns">
+          <button class="rm-mini-btn ${STATE.remoteLaserOpen ? 'laser-on' : ''}" type="button" data-rm-laser>🔴 Лазер</button>
           <button class="rm-mini-btn" type="button" data-rm-openlive>📡 Холболт</button>
           <button class="rm-mini-btn" type="button" data-rm-viewslide>📺 Слайд</button>
         </div>
       </div>
+
+      ${
+        STATE.remoteLaserOpen
+          ? `<div id="rm-laser-card" class="rm-card rm-laser-card">
+               <div style="display:flex; justify-content:space-between; align-items:center">
+                 <div class="rm-card-title" style="color:#FF6B4A">🔴 ЛАЗЕР ЗААГЧ — ХУРУУГАА ЧИРЖ ЗААНА УУ</div>
+                 <button class="rm-mini-btn" type="button" data-rm-laser>✕ Хаах</button>
+               </div>
+               <div id="rm-laser-pad" class="rm-laser-pad">
+                 <div id="rm-laser-mini" class="rm-laser-mini"></div>
+                 <div id="rm-laser-pdot" class="rm-laser-pdot hidden"></div>
+               </div>
+               <div class="rm-laser-hint">Жижиг слайд дээр хуруугаараа дарж чирэхэд проектор дээр яг тэр цэг гэрэлтэнэ</div>
+             </div>`
+          : ''
+      }
 
       <div id="rm-timer-card" class="rm-timer ${tm.level === 'warn' ? 'warn' : tm.level === 'danger' ? 'danger' : ''}">
         <div class="rm-timer-top">
@@ -2293,6 +2475,7 @@
         ${STATE.editingNotes ? buildNoteEditorHtml('remote') : `<div class="rm-notes-txt">${esc(ni.notes)}</div>`}
       </div>
     `;
+    if (STATE.remoteLaserOpen) hydrateRemoteLaserMini();
   }
 
   /* ---------- Events ---------- */
@@ -2388,6 +2571,12 @@
       if (e.target.closest('[data-rm-editnote]')) {
         STATE.editingNotes = !STATE.editingNotes;
         STATE.noteError = '';
+        renderRemote();
+        return;
+      }
+      if (e.target.closest('[data-rm-laser]')) {
+        STATE.remoteLaserOpen = !STATE.remoteLaserOpen;
+        if (!STATE.remoteLaserOpen && SYNC) SYNC.publishPointer({ x: 0, y: 0, on: false, pulse: false });
         renderRemote();
         return;
       }
@@ -2628,6 +2817,31 @@
   document.getElementById('btn-prev').addEventListener('click', () => go(STATE.idx - 1));
   document.getElementById('btn-next').addEventListener('click', () => go(STATE.idx + 1));
   if (btnLive) btnLive.addEventListener('click', openLiveModal);
+  if (btnLaser) btnLaser.addEventListener('click', () => toggleDesktopLaser());
+  if (canvasEl) {
+    const sendCanvasLaser = (e, pulse) => {
+      if (!STATE.laserOn || STATE.remoteMode || !canControl(false)) return;
+      if (e.target.closest('#util-dock, #pptx-nav, #deck-modal, #notes-drawer')) return;
+      const rect = canvasEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const myName = (SYNC && SYNC.name) || STATE.draftName || 'Илтгэгч';
+      renderLaserDot('local', x, y, myName, true, pulse);
+      const now = Date.now();
+      if (pulse || now - lastPtrSentAt >= 45) {
+        lastPtrSentAt = now;
+        if (SYNC) SYNC.publishPointer({ x, y, on: true, pulse });
+      }
+    };
+    canvasEl.addEventListener('pointermove', (e) => sendCanvasLaser(e, false));
+    canvasEl.addEventListener('pointerdown', (e) => sendCanvasLaser(e, true));
+    canvasEl.addEventListener('pointerleave', () => {
+      if (!STATE.laserOn) return;
+      renderLaserDot('local', 0, 0, '', false, false);
+      if (SYNC) SYNC.publishPointer({ x: 0, y: 0, on: false, pulse: false });
+    });
+  }
   if (viewerJoinBtn) viewerJoinBtn.addEventListener('click', () => { unlockAudio(); showToast('🔊 Шууд илтгэлд холбогдлоо — дуу нээгдлээ'); });
   if (viewerTeamBtn) viewerTeamBtn.addEventListener('click', () => { unlockAudio(); openLiveModal(); });
   if (audioUnlockBtn) audioUnlockBtn.addEventListener('click', () => { unlockAudio(); showToast('🔊 Дуутай видео бэлэн боллоо'); });
@@ -2696,6 +2910,7 @@
     else if (e.key === 'Home') go(0);
     else if (e.key === 'End') go(SLIDES.length - 1);
     else if (e.key === 'n' || e.key === 'N') toggleNotes();
+    else if (e.key === 'p' || e.key === 'P') toggleDesktopLaser();
     else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-fs').click();
   });
 
@@ -2730,6 +2945,10 @@
       if (!msg || typeof msg.slide !== 'number' || msg.slide !== STATE.idx) return;
       if (STATE.remoteMode) return;
       applyVideoStateToDom({ slide: msg.slide, playing: Boolean(msg.playing), time: msg.time || 0, at: Date.now(), explicitSeek: false }, true);
+    });
+    SYNC.on('ptr', (msg) => {
+      if (!msg || !msg.cid || STATE.remoteMode) return;
+      renderLaserDot(msg.cid, msg.x, msg.y, msg.name || 'Илтгэгч', Boolean(msg.on), Boolean(msg.pulse));
     });
   }
 

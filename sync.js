@@ -533,7 +533,7 @@
     beaconTimer: null,
     helloRetryTimer: null,
     reconnectTimer: null,
-    listeners: { state: [], status: [], peers: [], note: [], vstat: [], vsync: [] },
+    listeners: { state: [], status: [], peers: [], note: [], vstat: [], vsync: [], ptr: [] },
 
     on(event, fn) {
       if (this.listeners[event]) this.listeners[event].push(fn);
@@ -680,6 +680,7 @@
             else if (msg.kind === 'note') this._emit('note', msg.payload);
             else if (msg.kind === 'vstat') this._emit('vstat', msg.payload);
             else if (msg.kind === 'vsync') this._emit('vsync', msg.payload);
+            else if (msg.kind === 'ptr') this._emit('ptr', msg.payload);
           };
         } catch (_) {}
       }
@@ -793,6 +794,7 @@
             else if (event === 'note') this._emit('note', payload);
             else if (event === 'vstat') this._emit('vstat', payload);
             else if (event === 'vsync') this._emit('vsync', payload);
+            else if (event === 'ptr') this._emit('ptr', payload);
             else if (event === 'bye' && payload.cid) {
               this.peers.delete(payload.cid);
               this._emit('peers', this.getInfo());
@@ -1023,6 +1025,24 @@
       }
       if (this.bc) {
         try { this.bc.postMessage({ kind: 'vsync', cid: CLIENT_ID, payload: msg }); } catch (_) {}
+      }
+    },
+
+    publishPointer({ x, y, on, pulse }) {
+      if (!this.active || this.role !== 'host') return;
+      const msg = {
+        x: Math.max(0, Math.min(1, Math.round((Number(x) || 0) * 1000) / 1000)),
+        y: Math.max(0, Math.min(1, Math.round((Number(y) || 0) * 1000) / 1000)),
+        on: Boolean(on),
+        pulse: Boolean(pulse),
+        cid: CLIENT_ID,
+        name: this.name || 'Илтгэгч',
+      };
+      if (this.conn && this.conn.connected && this.connKind === 'supabase') {
+        this.conn.broadcast('ptr', msg);
+      }
+      if (this.bc) {
+        try { this.bc.postMessage({ kind: 'ptr', cid: CLIENT_ID, payload: msg }); } catch (_) {}
       }
     },
 

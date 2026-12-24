@@ -1137,9 +1137,128 @@ h1, h2, h3, h4, p { margin: 0; }
 
 body.sync-active #util-dock { opacity: 0.85; }
 body.sync-viewer #btn-prev,
-body.sync-viewer #btn-next { display: none; }
+body.sync-viewer #btn-next,
+body.sync-viewer #btn-laser { display: none; }
 body.sync-viewer #slide-stage video {
   pointer-events: none;
+}
+
+/* ===== Real-Time Synced Laser Pointer (Laptop + Phone Mini-Slide Pad) ===== */
+.u-laser.is-on {
+  border-color: #FF2D20;
+  background: rgba(255, 45, 32, 0.25);
+  box-shadow: 0 0 14px rgba(255, 45, 32, 0.55);
+}
+body.laser-active #canvas-16x9 { cursor: crosshair; }
+
+#laser-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  overflow: hidden;
+}
+.laser-dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  margin-top: -12px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #FFFFFF 0%, #FF4D1A 38%, #FF1E1E 68%, rgba(255, 30, 30, 0) 100%);
+  box-shadow: 0 0 16px #FF2D20, 0 0 38px rgba(255, 77, 26, 0.85);
+  opacity: 0;
+  transition: transform 65ms linear, opacity 0.25s ease;
+  will-change: transform, opacity;
+}
+.laser-dot.on { opacity: 1; }
+.laser-tag {
+  position: absolute;
+  left: 22px;
+  top: -6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.9);
+  border: 1.5px solid rgba(255, 77, 26, 0.78);
+  color: #FFE8E0;
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+.laser-ripple {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 36px;
+  height: 36px;
+  margin-left: -18px;
+  margin-top: -18px;
+  border-radius: 50%;
+  border: 3.5px solid #FF4D1A;
+  box-shadow: 0 0 18px rgba(255, 77, 26, 0.85);
+  pointer-events: none;
+  animation: laserPulseRing 0.58s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes laserPulseRing {
+  0% { transform: translate3d(var(--lx), var(--ly), 0) scale(0.45); opacity: 0.95; }
+  100% { transform: translate3d(var(--lx), var(--ly), 0) scale(3.2); opacity: 0; }
+}
+
+.rm-mini-btn.laser-on {
+  border-color: #FF2D20;
+  background: rgba(255, 45, 32, 0.24);
+  color: #FFE4E6;
+}
+.rm-laser-card {
+  border-color: rgba(255, 77, 26, 0.55) !important;
+  background: linear-gradient(180deg, rgba(255, 45, 32, 0.08), rgba(14, 18, 27, 0.96)) !important;
+}
+.rm-laser-pad {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 77, 26, 0.65);
+  background: #080A0F;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: crosshair;
+}
+.rm-laser-mini {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  transform-origin: top left;
+  pointer-events: none;
+  overflow: hidden;
+  background: #080A0F;
+}
+.rm-laser-pdot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #FFF 0%, #FF4D1A 45%, #FF1E1E 85%);
+  box-shadow: 0 0 12px #FF2D20, 0 0 24px rgba(255, 77, 26, 0.9);
+  pointer-events: none;
+  z-index: 5;
+}
+.rm-laser-hint {
+  font-size: 12px;
+  color: #CBD5E1;
+  text-align: center;
 }
 
 #viewer-join-gate {
