@@ -57,7 +57,7 @@
   ];
 
   // Per-slide pacing target in seconds (only shown to presenters!)
-  const SLIDE_TARGETS = [70, 30, 30, 60, 60, 60, 70, 60, 40, 40];
+  const SLIDE_TARGETS = [70, 30, 30, 60, 60, 60, 70, 60, 65, 35];
 
   let applyingRemote = false;
   let remoteVideoLockUntil = 0;
@@ -711,15 +711,18 @@
     {
       id: 'roadmap',
       nav: '09 АЛХАМ',
-      notes: 'Хэрэгжүүлэхэд эрсдэл багатай, үе шаттай 3 алхам: 1–3 сар Shadow Mode горимоор хүргэлтэд сааталгүй туршиж, Монголын SMS залилангийн бодит статистикийг анх удаа хэмжинэ; 3–6 сар Multilingual-E5 загвар ба банкны албан API; 6+ сар Операторын дотоод серверт On-Premise Local LLM (кодонд OLLAMA_URL бэлэн).',
+      notes: 'Хэрэгжүүлэхэд эрсдэл багатай 3 алхам: 1–3 сар Shadow Mode горимоор сааталгүй туршина; 3–6 сар Multilingual-E5 ба банкны албан API холбоно; 6+ сар операторын дотоод серверт On-Premise Local LLM байршуулна.\n\n[Хууль & Нууцлал — 30 сек]: Монгол Улсын Үндсэн хууль (16.13) болон Хүний хувийн мэдээлэл хамгаалах хуулиар (4.1.12) хүний SMS бол эмзэг, захидал харилцааны нууц. Тиймээс бид SafeSMS-ийг 4 хатуу зарчмаар загварчилсан: (1) Мессеж хаахгүй — зөвхөн анхааруулна, иргэн өөрөө шийднэ; (2) Баазад хадгалахгүй (0 DB) — утас, данс, OTP кодыг Zero-PII далдална; (3) Хэрэглэгчийн зөвшөөрлөөр ажиллаж, хүссэн үедээ унтраах (opt-out) эрхтэй; (4) Бодит нэвтрүүлэлтэд операторын дотоод серверт On-Premise байршуулснаар нэг ч өгөгдөл хил гарахгүй ба Кибер аюулгүй байдлын эрсдэлийн үнэлгээгээр баталгаажуулна.',
       render() {
         return `
-          <div class="slide-header rise" style="--i:0">
+          <div class="slide-header rise" style="--i:0; margin-bottom:20px">
             <div>
               <div class="eyebrow-row">09 / ЦААШДЫН ТӨЛӨВЛӨГӨӨ</div>
               <h2>ТУРШИЛТААС БҮРЭН НЭВТРҮҮЛЭЛТ РҮҮ</h2>
             </div>
-            <span class="header-pill">ХЭРЭГЖҮҮЛЭХ ЗАМЫН ЗУРАГ</span>
+            <div style="display:flex; gap:12px">
+              <button class="header-pill green btn-pill" type="button" data-modal="legal">⚖ ХУУЛИЙН ҮНДЭСЛЭЛ (4 ХУУЛЬ)</button>
+              <span class="header-pill">ХЭРЭГЖҮҮЛЭХ ЗАМЫН ЗУРАГ</span>
+            </div>
           </div>
 
           <div class="pptx-card s9-timeline rise" style="--i:1">
@@ -760,6 +763,17 @@
               </ul>
             </div>
           </div>
+
+          <button class="pptx-card s9-legal-bar rise" style="--i:5" type="button" data-modal="legal" title="Дарж 4 хуулийн дэлгэрэнгүй үндэслэл харах">
+            <span class="s9-legal-tag">⚖ ХУУЛИЙН НИЙЦЭЛ · 4 ЗАРЧИМ</span>
+            <div class="s9-legal-pills">
+              <span>✓ Мессеж хаахгүй</span>
+              <span>✓ 0 DB · Zero-PII</span>
+              <span>✓ Зөвшөөрөл / Opt-out</span>
+              <span>✓ On-Premise (хил гарахгүй)</span>
+            </div>
+            <span class="s9-legal-ref">Үндсэн хууль 16.13 · ХХМХХ 4.1.12 · КАБХ ↗</span>
+          </button>
         `;
       },
     },
@@ -1604,6 +1618,34 @@
           <div class="reg-item"><span class="mono-orange">3. МОНГОЛ 3 БИЧГИЙН ЦӨМ</span><strong>196 бүлэг = 896 SMS</strong><p>Train 566 (124) / Val 148 (32) / Locked Test 182 (40) · 0% Data Leakage.</p></div>
         </div>
       `;
+    } else if (kind === 'legal') {
+      modalEye.textContent = '09 / МОНГОЛ УЛСЫН ХУУЛЬ ЭРХ ЗҮЙН НИЙЦЭЛ · LEGALINFO.MN';
+      modalTitle.textContent = 'SafeSMS-MN — 4 үндсэн хууль ба хамгаалалтын 4 зарчим';
+      modalBody.innerHTML = `
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:14px">
+          <div class="reg-item" style="border-color:#FF4D1A">
+            <span class="mono-orange">1. ҮНДСЭН ХУУЛЬ (1992) · 16.13</span>
+            <strong>Захидал харилцааны нууц</strong>
+            <p>Иргэний захидал харилцааг хуулиар хамгаална. Тиймээс SafeSMS мессежийг <strong>огт хаахгүй (Warning-only)</strong> — эцсийн шийдвэрийг иргэн өөрөө гаргана.</p>
+          </div>
+          <div class="reg-item" style="border-color:#34D399">
+            <span class="mono-orange" style="color:#34D399">2. ХҮНИЙ ХУВИЙН МЭДЭЭЛЭЛ ХАМГААЛАХ ХУУЛЬ (2022) · 4.1.12</span>
+            <strong>Захидал харилцаа = Хүний эмзэг мэдээлэл</strong>
+            <p><strong>0 DB</strong> (баазад хадгалахгүй), <strong>Zero-PII</strong> (утас/данс/OTP далдална), хэрэглэгчийн зөвшөөрөл + хүссэн үедээ унтраах (<code>opt-out</code>), эцсийн шатанд <strong>On-Premise</strong> (хил гарахгүй).</p>
+          </div>
+          <div class="reg-item" style="border-color:#60A5FA">
+            <span class="mono-orange" style="color:#60A5FA">3. ХАРИЛЦАА ХОЛБООНЫ ТУХАЙ ХУУЛЬ · ХХЗХ</span>
+            <strong>Операторын нууцлал ба чанарын үүрэг</strong>
+            <p>ХХЗХ-ны стандарт, тусгай зөвшөөрлийн нөхцөлд нийцүүлэн <strong>Shadow Mode</strong>-оор эхлүүлж, <strong>5с Circuit Breaker</strong>-ээр SMS сааталгүй дамжуулалтыг баталгаажуулна.</p>
+          </div>
+          <div class="reg-item" style="border-color:#F59E0B">
+            <span class="mono-orange" style="color:#F59E0B">4. КИБЕР АЮУЛГҮЙ БАЙДЛЫН ТУХАЙ ХУУЛЬ (2022) · 4, 16–20</span>
+            <strong>Онц чухал мэдээллийн дэд бүтэц</strong>
+            <p>Харилцаа холбоо, банк нь онц чухал дэд бүтэц тул нэвтрүүлэхээс өмнө <strong>эрсдэлийн үнэлгээ (аудит)</strong> хийлгэж, Кибер аюулгүй байдлын төв ба ЦЕГ-ын Антискам төвтэй хамтарна.</p>
+          </div>
+        </div>
+        <div style="font-family:var(--mono); font-size:12.5px; color:#94A3B8">Эх сурвалж: legalinfo.mn · nhrcm.gov.mn · pubcert.mn</div>
+      `;
     } else if (kind === 'otp-example') {
       modalEye.textContent = '04 / M0 KEYWORD BASELINE vs SAFESMS-MN';
       modalTitle.textContent = 'Яагаад хуучин Keyword шүүлтүүр 47.1% OTP алддаг вэ?';
@@ -2162,6 +2204,16 @@
           </div>
           <div class="rm-act-row">
             <button class="rm-act-btn ${STATE.activeModal === 'cm' ? 'on' : ''}" type="button" data-rm-modal="cm">⊞ 4×4 Confusion Matrix</button>
+            ${STATE.activeModal && STATE.activeModal !== 'live' ? '<button class="rm-act-btn acc" type="button" data-rm-modal="close">✕ Хаах</button>' : ''}
+          </div>
+        </div>
+      `;
+    } else if (STATE.idx === 8) {
+      slideCtrlHtml = `
+        <div class="rm-card">
+          <div class="rm-card-title">⚖ 09 / ХУУЛЬ ЭРХ ЗҮЙН ҮНДЭСЛЭЛ</div>
+          <div class="rm-act-row">
+            <button class="rm-act-btn ${STATE.activeModal === 'legal' ? 'on' : ''}" type="button" data-rm-modal="legal">⚖ 4 Хуулийн дэлгэрэнгүй цонх</button>
             ${STATE.activeModal && STATE.activeModal !== 'live' ? '<button class="rm-act-btn acc" type="button" data-rm-modal="close">✕ Хаах</button>' : ''}
           </div>
         </div>

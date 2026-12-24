@@ -893,11 +893,11 @@ h1, h2, h3, h4, p { margin: 0; }
 .s8-info strong { font-size: 21px; margin-bottom: 4px; }
 .s8-info p { font-size: 18.5px; color: #94A3B8; }
 
-/* ===== SLIDE 9: ROADMAP (1:1 PPTX Match with roadmap-line.gif!) ===== */
+/* ===== SLIDE 9: ROADMAP (1:1 PPTX Match with Legal Compliance Bar!) ===== */
 .s9-timeline {
   position: relative;
-  height: 206px;
-  margin-bottom: 28px;
+  height: 176px;
+  margin-bottom: 22px;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   align-items: center;
@@ -920,27 +920,77 @@ h1, h2, h3, h4, p { margin: 0; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
-.s9-node span { font-family: var(--mono); font-size: 20px; font-weight: 700; color: var(--c); }
+.s9-node span { font-family: var(--mono); font-size: 19px; font-weight: 700; color: var(--c); }
 .s9-circle {
-  width: 82px;
-  height: 82px;
+  width: 76px;
+  height: 76px;
   border-radius: 50%;
   border: 3.5px solid var(--c);
   background: #0B0F17;
   display: grid;
   place-items: center;
   font-family: var(--mono);
-  font-size: 24px;
+  font-size: 23px;
   font-weight: 800;
 }
 
-.s9-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; height: 500px; }
-.s9-card { padding: 28px 34px; border-top: 5px solid var(--c); }
-.s9-card .tag { font-family: var(--mono); font-size: 18px; font-weight: 700; color: var(--c); margin-bottom: 10px; }
-.s9-card h3 { font-size: 32px; font-weight: 800; padding-bottom: 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.12); margin-bottom: 22px; }
-.s9-card ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 22px; font-size: 23px; line-height: 1.45; color: #CBD5E1; }
+.s9-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; height: 438px; margin-bottom: 22px; }
+.s9-card { padding: 24px 30px; border-top: 5px solid var(--c); }
+.s9-card .tag { font-family: var(--mono); font-size: 17px; font-weight: 700; color: var(--c); margin-bottom: 8px; }
+.s9-card h3 { font-size: 30px; font-weight: 800; padding-bottom: 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.12); margin-bottom: 18px; }
+.s9-card ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 18px; font-size: 21.5px; line-height: 1.42; color: #CBD5E1; }
+
+.s9-legal-bar {
+  width: 100%;
+  padding: 16px 26px;
+  border-left: 5px solid #34D399;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  color: var(--ink);
+  font-family: var(--font);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.18s var(--ease), border-color 0.2s, box-shadow 0.2s;
+}
+.s9-legal-bar:hover {
+  transform: translateY(-2px);
+  border-color: #34D399;
+  box-shadow: 0 12px 28px rgba(16, 185, 129, 0.18);
+}
+.s9-legal-tag {
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 800;
+  color: #34D399;
+  white-space: nowrap;
+}
+.s9-legal-pills {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+.s9-legal-pills span {
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.11);
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  color: #E2E8F0;
+  font-size: 16.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.s9-legal-ref {
+  font-family: var(--mono);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #94A3B8;
+  white-space: nowrap;
+}
 
 /* ===== SLIDE 10: LESSONS & CLOSING (1:1 PPTX Match) ===== */
 .s10-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-bottom: 30px; }
@@ -1059,6 +1109,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .reg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
 .reg-item { padding: 14px; border-radius: 12px; background: #131926; border: 1px solid #242E42; font-size: 13.5px; line-height: 1.45; }
 .reg-item strong { display: block; font-size: 15px; margin: 3px 0; }
+.reg-item p strong { display: inline; font-size: inherit; margin: 0; color: #F8FAFC; }
 .reg-item code { font-family: var(--mono); font-size: 12px; color: #34D399; }
 
 /* ===== Multi-Presenter Live Sync Controls ===== */
