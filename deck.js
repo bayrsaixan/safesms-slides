@@ -1725,7 +1725,7 @@
           <div class="sync-grid" style="gap:10px">
             <div class="sync-field">
               <label>БАГИЙН PIN</label>
-              <input id="sy-unlock-pin" class="sync-input" type="password" placeholder="2026" />
+              <input id="sy-unlock-pin" class="sync-input" type="password" placeholder="••••" />
             </div>
             <div class="sync-field">
               <label>ТАНЫ НЭР</label>
@@ -2810,7 +2810,19 @@
     }
   });
 
-  document.getElementById('brand-home').addEventListener('click', () => go(0));
+  let brandTapCount = 0;
+  let brandTapTimer = null;
+  document.getElementById('brand-home').addEventListener('click', () => {
+    if (canControl(false)) return go(0);
+    // Secret presenter-only 3-tap on SAFESMS logo to open Team PIN Login from Viewer mode
+    brandTapCount++;
+    clearTimeout(brandTapTimer);
+    brandTapTimer = setTimeout(() => { brandTapCount = 0; }, 900);
+    if (brandTapCount >= 3) {
+      brandTapCount = 0;
+      openLiveModal();
+    }
+  });
   document.getElementById('btn-prev').addEventListener('click', () => go(STATE.idx - 1));
   document.getElementById('btn-next').addEventListener('click', () => go(STATE.idx + 1));
   if (btnLive) btnLive.addEventListener('click', openLiveModal);
@@ -2852,6 +2864,7 @@
     else document.exitFullscreen?.();
   });
   function toggleNotes() {
+    if (!canControl(false)) return;
     STATE.notesOpen = !STATE.notesOpen;
     if (!STATE.notesOpen) { STATE.editingNotes = false; STATE.noteError = ''; }
     notesDrawer.classList.toggle('hidden', !STATE.notesOpen);
@@ -2892,9 +2905,22 @@
 
   window.addEventListener('keydown', (e) => {
     if (['INPUT', 'SELECT', 'TEXTAREA', 'VIDEO'].includes(e.target.tagName)) return;
+    const isViewer = Boolean(SYNC && SYNC.active && SYNC.role === 'viewer');
     if (e.key === 'Escape') {
-      if (!modal.classList.contains('hidden')) closeModal(true);
+      if (!modal.classList.contains('hidden')) closeModal(!isViewer);
       if (STATE.notesOpen) toggleNotes();
+      return;
+    }
+    if (e.key === 'f' || e.key === 'F') {
+      document.getElementById('btn-fs').click();
+      return;
+    }
+    // In Read-Only Viewer mode, block ALL presenter shortcuts except secret Shift+L team login!
+    if (isViewer) {
+      if (e.shiftKey && (e.key === 'l' || e.key === 'L')) {
+        e.preventDefault();
+        openLiveModal();
+      }
       return;
     }
     if (e.key === 'l' || e.key === 'L') {
@@ -2908,7 +2934,6 @@
     else if (e.key === 'End') go(SLIDES.length - 1);
     else if (e.key === 'n' || e.key === 'N') toggleNotes();
     else if (e.key === 'p' || e.key === 'P') toggleDesktopLaser();
-    else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-fs').click();
   });
 
   window.addEventListener('hashchange', () => {
@@ -2966,6 +2991,7 @@
   const qVer = qs.get('v');
   const qRemote = qs.get('remote') === '1';
   const qHost = qs.get('host') === '1';
+  const qTeam = qs.get('team') === '1';
   const qBroker = qs.get('broker') || '';
   const qName = qs.get('name') || '';
 
@@ -3060,6 +3086,7 @@
           remoteMode: false,
         });
         updateSyncBadge();
+        if (qTeam) openLiveModal();
       }
     }
   });

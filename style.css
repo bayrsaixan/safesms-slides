@@ -1136,9 +1136,13 @@ h1, h2, h3, h4, p { margin: 0; }
 .u-live.is-host .live-dot { background: #FF4D1A; box-shadow: 0 0 10px #FF4D1A; animation: livePulse 1.5s infinite; }
 
 body.sync-active #util-dock { opacity: 0.85; }
+body.sync-viewer #btn-live,
+body.sync-viewer #btn-notes,
 body.sync-viewer #btn-prev,
 body.sync-viewer #btn-next,
-body.sync-viewer #btn-laser { display: none; }
+body.sync-viewer #btn-laser { display: none !important; }
+body.sync-viewer #slide-stage,
+body.sync-viewer #nav-pills { pointer-events: none; }
 body.sync-viewer #slide-stage video {
   pointer-events: none;
 }
@@ -1149,7 +1153,7 @@ body.sync-viewer #slide-stage video {
   background: rgba(255, 45, 32, 0.25);
   box-shadow: 0 0 14px rgba(255, 45, 32, 0.55);
 }
-body.laser-active #canvas-16x9 { cursor: crosshair; }
+body.laser-active #slide-stage { cursor: none; }
 
 #laser-layer {
   position: absolute;
